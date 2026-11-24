@@ -210,7 +210,7 @@ class HyperparameterTuningPanel(tk.Frame):
         ttk.Label(table,text='Parameter',font=('Segoe UI',9,'bold')).grid(row=0,column=1,sticky='w',padx=6)
         ttk.Label(table,text='Minimum',font=('Segoe UI',9,'bold')).grid(row=0,column=2,sticky='w',padx=6)
         ttk.Label(table,text='Maximum',font=('Segoe UI',9,'bold')).grid(row=0,column=3,sticky='w',padx=6)
-        ttk.Label(table,text='Search boundary',font=('Segoe UI',9,'bold')).grid(row=0,column=4,sticky='w',padx=6)
+        ttk.Label(table,text='Search boundary / suggestion',font=('Segoe UI',9,'bold')).grid(row=0,column=4,sticky='w',padx=6)
         self.boundary_labels={}
         self.space_widgets={}
         for j,(key,(lo,hi)) in enumerate(RANGES.items(),1):
@@ -225,6 +225,21 @@ class HyperparameterTuningPanel(tk.Frame):
             ttk.Label(table,textvariable=flag,foreground='#AD6A12',width=27).grid(row=j,column=4,sticky='w',padx=6)
             self.boundary_labels[key]=flag
             self.space_widgets[key]=(enabled,low,high)
+            # Preset limits are recommendations, not constraints. No warning
+            # messagebox on edit; invalid domains are checked at Start.
+            def update_suggestion(*_args, key=key, low=low, high=high, flag=flag):
+                try:
+                    user_lo, user_hi = float(low.get().replace(',', '.')), float(high.get().replace(',', '.'))
+                except ValueError:
+                    flag.set('Enter numeric bounds')
+                    return
+                preset_lo, preset_hi = RANGES[key]
+                if user_lo < preset_lo or user_hi > preset_hi:
+                    flag.set('Beyond preset — allowed')
+                elif flag.get() == 'Beyond preset — allowed':
+                    flag.set('')
+            low.trace_add('write', update_suggestion)
+            high.trace_add('write', update_suggestion)
         ttk.Separator(body).grid(row=21,column=0,columnspan=3,sticky='ew',pady=10)
         ttk.Label(body,text='04  Outputs',font=('Segoe UI',12,'bold')).grid(row=22,column=0,columnspan=3,sticky='w',pady=(0,8))
         self._row(body,23,'Tuning results root',self.output,

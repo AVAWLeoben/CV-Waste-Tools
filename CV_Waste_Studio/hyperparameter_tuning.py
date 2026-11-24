@@ -10,8 +10,9 @@ import json
 import math
 from pathlib import Path
 
-# Bounded ranges for the supported detection hyperparameters. Full native mode
-# omits the space argument and lets the installed Ultralytics choose its space.
+# Suggested starting intervals, NOT hard limits. Both native and Ray/Optuna
+# modes must accept user-defined ranges outside these presets when meaningful.
+# Full native mode omits the space argument and defers to Ultralytics.
 RANGES = {
     'lr0': (1e-5, 1e-2), 'lrf': (0.01, 1.0),
     'momentum': (0.7, .98), 'weight_decay': (0., .001),
@@ -24,6 +25,62 @@ RANGES = {
     'fliplr': (0., 1.), 'mosaic': (0., 1.),
     'mixup': (0., 1.), 'close_mosaic': (0., 10.),
 }
+# Physical/value-domain restrictions only; these are different from the
+# suggested intervals above.  The user is free to tune e.g. cls above 4.0.
+PROBABILITY_PARAMETERS = frozenset(('flipud', 'fliplr', 'mosaic', 'mixup'))
+UNIT_INTERVAL_PARAMETERS = PROBABILITY_PARAMETERS | frozenset(('hsv_h', 'hsv_s', 'hsv_v'))
+MOMENTUM_PARAMETERS = frozenset(('momentum', 'warmup_momentum'))
+INTEGER_PARAMETERS = frozenset(('close_mosaic',))
+
+
+def valid_parameter_value(key, value):
+    """Whether a scalar is meaningful for an Ultralytics tuning parameter."""
+    if key not in RANGES or isinstance(value, bool):
+        return False
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(v) or v < 0:
+        return False
+    if key == 'lr0' and v <= 0:
+        return False
+    if key in UNIT_INTERVAL_PARAMETERS and v > 1:
+        return False
+    if key in MOMENTUM_PARAMETERS and v >= 1:
+        return False
+    if key in INTEGER_PARAMETERS and not v.is_integer():
+        return False
+    return True
+
+
+def validate_search_interval(key, lower, upper):
+    """Validate an editable interval without enforcing arbitrary preset caps."""
+    if key not in RANGES:
+        raise ValueError(f'Unsupported tuning parameter: {key}')
+    if isinstance(lower, bool) or isinstance(upper, bool):
+        raise ValueError(f'{key}: bounds must be numeric.')
+    try:
+        lo, hi = float(lower), float(upper)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f'{key}: bounds must be numbers.') from exc
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+        raise ValueError(f'{key}: bounds must be finite and satisfy min < max.')
+    if not valid_parameter_value(key, lo) or not valid_parameter_value(key, hi):
+        if key in UNIT_INTERVAL_PARAMETERS:
+            reason = 'must be within [0, 1]'
+        elif key in MOMENTUM_PARAMETERS:
+            reason = 'must be >= 0 and < 1'
+        elif key == 'lr0':
+            reason = 'must be > 0'
+        elif key in INTEGER_PARAMETERS:
+            reason = 'must be nonnegative integers'
+        else:
+            reason = 'must be nonnegative'
+        raise ValueError(f'{key}: both bounds {reason}.')
+    return lo, hi
+
+
 PRESETS = {
     'Core optimisation': ('lr0', 'lrf', 'momentum', 'weight_decay', 'warmup_epochs', 'box', 'cls', 'dfl'),
     'Augmentation': ('hsv_h', 'hsv_s', 'hsv_v', 'degrees', 'translate', 'scale', 'fliplr', 'mosaic', 'mixup'),
@@ -85,15 +142,7 @@ def validate_settings(config):
                 raise ValueError(f'Unsupported tuning parameter: {key}')
             if not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
                 raise ValueError(f'{key}: specify minimum and maximum.')
-            try:
-                lo, hi = float(bounds[0]), float(bounds[1])
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f'{key}: bounds must be numbers.') from exc
-            limit_lo, limit_hi = RANGES[key]
-            if not (math.isfinite(lo) and math.isfinite(hi) and
-                    limit_lo <= lo < hi <= limit_hi):
-                raise ValueError(f'{key}: bounds must satisfy {limit_lo} <= min < max <= {limit_hi}.')
-            normalized[key] = (lo, hi)
+            normalized[key] = validate_search_interval(key, bounds[0], bounds[1])
         space = normalized
     engine = str(config.get('engine', 'native')).strip().lower()
     if engine not in ('native', 'ray'):
