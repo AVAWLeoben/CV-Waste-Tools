@@ -92,6 +92,7 @@ class Studio:
         self.best_epoch_tracker = BestEpochTracker()
         self.train_button = None
         self.sanitise_panel = None
+        self.replace_classes_panel = None
         self.settings_expanded = False
         self.audit_gui = None
         self.recall_gui = None
@@ -537,6 +538,9 @@ class Studio:
     def refresh(self, force=True):
         if self.env_busy:
             return
+        if self.replace_classes_panel and self.replace_classes_panel.busy:
+            messagebox.showwarning("Job in progress", "Finish class replacement before repairing the environment.", parent=self.root)
+            return
         if (self.train_job and self.train_job["process"].poll() is None) or (
                 self.audit_gui and self.audit_gui.busy) or (
                 self.recall_gui and self.recall_gui.busy) or (
@@ -703,14 +707,20 @@ class Studio:
                     "process_env": lambda: process_environment(self.env),
                     "logs_dir": APP_DIR / "logs",
                     "on_log": lambda line: self.log_line("train", "Sanitise: " + str(line)),
-                    "can_start": lambda: self.train_job is None and not (
+                    "can_start": lambda: self.train_job is None and not (self.replace_classes_panel and self.replace_classes_panel.busy) and not (
                         self.comparison_panel and self.comparison_panel.busy) and not (
                         self.tuning_panel and self.tuning_panel.busy) and not (
                         self.export_panel and self.export_panel.busy) and not (
                         self.audit_gui and self.audit_gui.busy) and not (
                         self.recall_gui and self.recall_gui.busy),
+                }, replace_classes_options={
+                    "on_log": lambda line: self.log_line("train", "Replace classes: " + str(line)),
+                    "can_start": lambda: not self.env_busy and self.train_job is None and not any(
+                        panel and panel.busy for panel in (self.sanitise_panel, self.comparison_panel,
+                            self.tuning_panel, self.export_panel, self.audit_gui, self.recall_gui)),
                 })
             self.sanitise_panel = train_form.sanitise_panel
+            self.replace_classes_panel = train_form.replace_classes_panel
             self.train_button.configure(style="Accent.TButton")
             self.audit_gui = AuditGUI(self._scroll_host(audit), embedded=True,
                                       on_log=lambda message: self.log_line("audit", message))
@@ -727,7 +737,7 @@ class Studio:
                 process_env=lambda: process_environment(self.env),
                 logs_dir=APP_DIR / "logs",
                 on_log=lambda line: self.log_line("comparison", line),
-                can_start=lambda: self.train_job is None and not (
+                can_start=lambda: self.train_job is None and not (self.replace_classes_panel and self.replace_classes_panel.busy) and not (
                     self.sanitise_panel and self.sanitise_panel.busy) and not (
                     self.export_panel and self.export_panel.busy) and not (
                     self.recall_gui and self.recall_gui.busy) and not (
@@ -737,7 +747,7 @@ class Studio:
                 tuning, env_python=lambda: env_python(self.env),
                 process_env=lambda: process_environment(self.env),
                 logs_dir=APP_DIR / "logs", on_log=lambda line: self.log_line("tuning", line),
-                can_start=lambda: self.train_job is None and not (
+                can_start=lambda: self.train_job is None and not (self.replace_classes_panel and self.replace_classes_panel.busy) and not (
                     self.sanitise_panel and self.sanitise_panel.busy) and not (
                     self.comparison_panel and self.comparison_panel.busy) and not (
                     self.export_panel and self.export_panel.busy) and not (
@@ -748,7 +758,7 @@ class Studio:
                 export, env_python=lambda: env_python(self.env),
                 process_env=lambda: process_environment(self.env),
                 logs_dir=APP_DIR / "logs", on_log=lambda line: self.log_line("export", line),
-                can_start=lambda: self.train_job is None and not (
+                can_start=lambda: self.train_job is None and not (self.replace_classes_panel and self.replace_classes_panel.busy) and not (
                     self.sanitise_panel and self.sanitise_panel.busy) and not (
                     self.tuning_panel and self.tuning_panel.busy) and not (
                     self.comparison_panel and self.comparison_panel.busy) and not (
@@ -763,7 +773,7 @@ class Studio:
             return
         self.ready = True
         self._show("train")
-        self.log_line("train", "Ready. Split, train, pre-annotate, or sanitise YOLO datasets.")
+        self.log_line("train", "Ready. Split, train, pre-annotate, sanitise, or replace classes in YOLO datasets.")
         self.log_line("audit", "Ready. The audit reads annotations without modifying them.")
         self.log_line("recall", "Ready. Cached predictions can be reused for new precision thresholds.")
         self.log_line("results", "Select a recent training run or browse to an Ultralytics run folder.")
@@ -778,6 +788,9 @@ class Studio:
         self._start_job(settings, "preannotate")
 
     def _start_job(self, settings, kind):
+        if self.replace_classes_panel and self.replace_classes_panel.busy:
+            messagebox.showwarning("Job in progress", "Finish class replacement first.", parent=self.root)
+            return
         if (self.sanitise_panel and self.sanitise_panel.busy) or (
                 self.tuning_panel and self.tuning_panel.busy) or (
                 self.comparison_panel and self.comparison_panel.busy) or (
@@ -1004,6 +1017,9 @@ class Studio:
             messagebox.showerror("Could not open logs", str(exc), parent=self.root)
 
     def on_close(self):
+        if self.replace_classes_panel and self.replace_classes_panel.busy:
+            messagebox.showwarning("Label operation running", "Wait for class replacement to finish.", parent=self.root)
+            return
         active_train = self.train_job and self.train_job["process"].poll() is None
         active_sanitise = self.sanitise_panel and self.sanitise_panel.busy
         if active_sanitise:
