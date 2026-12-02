@@ -203,7 +203,7 @@ def build_source_manifest(paths: list[Path], directory: Path) -> Path:
 
 def audit_dataset(model_path, image_dir, label_dir, output_dir,
                   conf_threshold, iou_threshold, allow_low_coverage,
-                  cancel_event, emit, imgsz=1280, batch_size=8, device="Auto (prefer GPU)"):
+                  cancel_event, emit, imgsz=1280, batch_size=8, device="Auto (prefer GPU)", architecture=None):
     """Audit labeled top-level images via ONE batched Ultralytics predictor.
 
     The model is loaded once, and model.predict() is called once with a
@@ -280,10 +280,10 @@ def audit_dataset(model_path, image_dir, label_dir, output_dir,
         emit(("cancelled",))
         return
 
-    from ultralytics import YOLO
+    from model_architecture import load_model
     selected_device = select_inference_device(device, emit)
-    emit(("log", f"Loading YOLO model: {model_path}"))
-    model = YOLO(str(model_path))
+    emit(("log", f"Loading model: {model_path}"))
+    model = load_model(str(model_path), architecture)
     model_names = model.names
 
     def get_class_name(class_id):
@@ -471,7 +471,7 @@ class AuditGUI:
         )
 
         self.inputs = []
-        self._path_row(container, 2, "YOLO model", self.model_var, self._choose_model)
+        self._path_row(container, 2, "Model", self.model_var, self._choose_model)
         self._path_row(container, 3, "Image directory", self.image_var, self._choose_images)
         self._path_row(
             container, 4, "Label directory", self.label_var, self._choose_labels,
@@ -593,8 +593,8 @@ class AuditGUI:
 
     def _choose_model(self):
         chosen = filedialog.askopenfilename(
-            title="Select YOLO model",
-            filetypes=[("YOLO model files", "*.pt *.onnx *.engine *.torchscript *.tflite"),
+            title="Select model",
+            filetypes=[("Ultralytics model files", "*.pt *.onnx *.engine *.torchscript *.tflite"),
                        ("All files", "*.*")],
         )
         if chosen:
@@ -640,7 +640,7 @@ class AuditGUI:
 
         # Check empty strings separately because Path("") becomes Path(".").
         if not self.model_var.get().strip() or not model_path.is_file():
-            messagebox.showerror("Invalid model", "Select an existing YOLO model file.")
+            messagebox.showerror("Invalid model", "Select an existing Ultralytics model file.")
             return
         for name, raw, directory in (
             ("image", self.image_var.get(), image_dir),
@@ -673,12 +673,15 @@ class AuditGUI:
         ):
             return
 
+        from model_architecture import choose_architecture
+        try: architecture = choose_architecture(model_path, self.root)
+        except ValueError: return
         allow_low_coverage = self.allow_low_coverage_var.get()
         selected_device = self.device_var.get()
         self.cancel_event.clear()
         self.progress.configure(mode="indeterminate", value=0)
         self.progress.start(12)
-        self.status_var.set("Loading YOLO model ...")
+        self.status_var.set("Loading model ...")
         self.log(f"--- New audit ---")
         self.set_busy(True)
 
@@ -689,7 +692,7 @@ class AuditGUI:
                     confidence, iou, allow_low_coverage,
                     self.cancel_event, self.messages.put,
                     imgsz=imgsz, batch_size=batch_size,
-                    device=selected_device,
+                    device=selected_device, architecture=architecture,
                 )
             except Exception as exc:
                 self.messages.put(("error", str(exc), traceback.format_exc()))

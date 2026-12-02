@@ -110,7 +110,7 @@ class ModelComparisonPanel(tk.Frame):
         frame.pack(fill="both", expand=True)
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 9))
-        ttk.Label(heading, text="Sequential YOLO comparison",
+        ttk.Label(heading, text="Sequential model comparison",
                   font=("Segoe UI", 14, "bold")).pack(side="left")
         ttk.Button(heading, text="Load previous comparison", command=self.load_previous).pack(
             side="right", padx=(8, 0))
@@ -154,12 +154,17 @@ class ModelComparisonPanel(tk.Frame):
         self.size = tk.StringVar(value="l")
         row = ttk.Frame(body)
         row.grid(row=4, column=0, columnspan=3, sticky="ew")
-        ttk.Label(row, text="YOLO version").pack(side="left")
-        ttk.Combobox(row, textvariable=self.version, values=("8", "10", "11", "12", "26"), state="readonly",
+        ttk.Label(row, text="Architecture").pack(side="left")
+        ttk.Combobox(row, textvariable=self.version, values=("8", "10", "11", "12", "26", "RT-DETR"), state="readonly",
                      width=7).pack(side="left", padx=(6, 16))
         ttk.Label(row, text="Size").pack(side="left")
-        ttk.Combobox(row, textvariable=self.size, values=("n", "s", "m", "l", "x"), state="readonly",
-                     width=6).pack(side="left", padx=(6, 12))
+        size_picker = ttk.Combobox(row, textvariable=self.size, values=("n", "s", "m", "l", "x"), state="readonly", width=6)
+        size_picker.pack(side="left", padx=(6, 12))
+        def adapt(*_):
+            sizes = ("l", "x") if self.version.get().lower().replace("-", "") == "rtdetr" else ("n", "s", "m", "l", "x")
+            size_picker.configure(values=sizes)
+            if self.size.get() not in sizes: self.size.set("l")
+        self.version.trace_add("write", adapt)
         ttk.Button(row, text="+ Add pretrained", command=self.add_pretrained).pack(side="left", padx=(0, 8))
         ttk.Button(row, text="+ Add .pt weights", command=self.add_weights).pack(side="left")
         tableframe = ttk.Frame(body)
@@ -357,7 +362,7 @@ class ModelComparisonPanel(tk.Frame):
         self._refresh_queue(select_last=True)
 
     def add_size_sweep(self):
-        self._append_unique_models((self.version.get(), size) for size in ("n", "s", "m", "l", "x"))
+        self._append_unique_models((self.version.get(), size) for size in (("l", "x") if self.version.get().lower().replace("-", "") == "rtdetr" else ("n", "s", "m", "l", "x")))
 
     def add_generation_sweep(self):
         self._append_unique_models((version, size) for version in ("8", "10", "11", "12", "26")
@@ -365,9 +370,12 @@ class ModelComparisonPanel(tk.Frame):
 
     def add_weights(self):
         filename = filedialog.askopenfilename(parent=self.winfo_toplevel(),
-                                              title="Choose YOLO .pt weights", filetypes=[("YOLO weights", "*.pt")])
+                                              title="Choose Ultralytics .pt weights", filetypes=[("Ultralytics weights", "*.pt")])
         if filename:
-            self.models.append({"model_path": filename})
+            from model_architecture import choose_architecture
+            try: architecture = choose_architecture(filename, self.winfo_toplevel())
+            except ValueError: return
+            self.models.append({"model_path": filename, "architecture": architecture})
             self._refresh_queue(select_last=True)
 
     def _selected(self):

@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
+from model_architecture import identify_architecture, normalize_architecture, RTDETR, RTDETR_UNUSED_TRAIN, load_model, training_arguments
 
 # Suggested starting intervals, NOT hard limits. Both native and Ray/Optuna
 # modes must accept user-defined ranges outside these presets when meaningful.
@@ -144,6 +145,10 @@ def validate_settings(config):
                 raise ValueError(f'{key}: specify minimum and maximum.')
             normalized[key] = validate_search_interval(key, bounds[0], bounds[1])
         space = normalized
+    architecture = normalize_architecture(config.get("architecture")) or identify_architecture(model)
+    if architecture == RTDETR:
+        space = {k: v for k, v in (space or RANGES).items() if k not in RTDETR_UNUSED_TRAIN}
+        if not space: raise ValueError("Select at least one RT-DETR-compatible tuning parameter.")
     engine = str(config.get('engine', 'native')).strip().lower()
     if engine not in ('native', 'ray'):
         raise ValueError('Tuning mode must be native or ray.')
@@ -169,7 +174,7 @@ def validate_settings(config):
         # A genuine resume must not silently change its dataset, architecture,
         # resources, optimizer, or original hyperparameter search bounds.
         unchanged = ('model', 'data', 'epochs', 'imgsz', 'batch', 'workers',
-                     'cache', 'optimizer', 'device', 'space', 'grace_period')
+                     'cache', 'optimizer', 'device', 'space', 'grace_period', 'architecture')
         for field in unchanged:
             if saved is not None and field in saved and field in config:
                 value = config[field]
@@ -190,7 +195,7 @@ def validate_settings(config):
         'imgsz': imgsz, 'workers': workers, 'cache': cache,
         'optimizer': optimizer, 'device': _normalize_device_choice(config.get('device', 'auto')),
         'space': space, 'resume': resume, 'engine': engine,
-        'grace_period': grace_period,
+        'grace_period': grace_period, **({'architecture': architecture} if config.get('architecture') or architecture == RTDETR else {}),
     }
 
 
@@ -213,7 +218,7 @@ def tune_arguments(settings, run_name):
         d['search_alg'] = 'optuna'
         d['grace_period'] = settings['grace_period']
         d['gpu_per_trial'] = 0 if d['device'] == 'cpu' else 1
-    return d
+    return training_arguments(d, settings.get("architecture") or identify_architecture(settings["model"]))
 
 
 def read_trials(folder):
@@ -264,8 +269,7 @@ def run_native_tuning(settings):
     """Heavy imports only inside worker, after Windows __main__ guard."""
     import os
     os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')  # existing app workaround, worker only
-    from ultralytics import YOLO
-    model = YOLO(settings['model'])
+    model = load_model(settings['model'], settings.get('architecture'))
     name = settings['name'] or create_run_name()
     root = Path(settings['output_dir'])
     folder = root / name

@@ -84,7 +84,7 @@ def validate_settings(settings):
             path = Path(model["model_path"]).expanduser().resolve()
             if not path.is_file() or path.suffix.lower() != ".pt":
                 raise ValueError(f"Weights file does not exist: {path}")
-            normalized.append({"model_path": str(path), "label": path.stem})
+            normalized.append({"model_path": str(path), "label": path.stem, **({"architecture": model["architecture"]} if model.get("architecture") else {})})
         else:
             version, size = str(model.get("version", "11")), str(model.get("size", "n"))
             weights = _build_model_filename(version, size)
@@ -223,6 +223,7 @@ def _train_config(settings, model, project, name, batch):
     }
     if model.get("model_path"):
         config["model_path"] = model["model_path"]
+        if model.get("architecture"): config["architecture"] = model["architecture"]
     else:
         config.update(version=model["version"], size=model["size"])
     return config
@@ -307,6 +308,8 @@ def run_comparison(raw):
                          "imgsz": settings["imgsz"], "batch": settings["eval_batch"],
                          "device": settings["device"], "workers": settings["workers"],
                          "project": str(run_root / target_split), "name": stem}
+        from model_architecture import identify_architecture
+        eval_settings["architecture"] = model.get("architecture") or identify_architecture(best) or ("RT-DETR" if str(model.get("version", "")).lower().replace("-", "") == "rtdetr" else None)
         eval_json = run_root / f"{stem}_eval_settings.json"
         log_path = run_root / f"{stem}_test.log"
         eval_result = run_root / f"{stem}_test_result.json"

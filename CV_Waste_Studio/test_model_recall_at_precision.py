@@ -366,8 +366,12 @@ def _cache_identity(settings: dict, images: list[Path]) -> str:
                 "model_size": model.stat().st_size, "model_mtime_ns": model.stat().st_mtime_ns,
                 "imgsz": settings["imgsz"], "conf": CONF_FLOOR,
                 "nms_iou": settings["nms_iou"], "max_det": settings["max_det"]}
+    from model_architecture import identify_architecture
+    if (settings.get("architecture") or identify_architecture(model)) == "RT-DETR":
+        identity["architecture"] = "RT-DETR"
+        identity.pop("nms_iou", None)
     # Retain the old cache key when disabled, so previous inference caches still work.
-    if settings.get("agnostic_nms", False):
+    if settings.get("agnostic_nms", False) and "architecture" not in identity:
         identity["agnostic_nms"] = True
     if model.suffix.lower() == ".engine":
         # Different TensorRT runtimes may produce slightly different outputs.
@@ -445,7 +449,7 @@ def predict_and_cache(settings: dict, images: list[Path], cache_path: Path,
                       meta_path: Path, emit, cancel_event=None):
     """One *streaming/batched* predictor invocation for all images."""
     import numpy as np
-    from ultralytics import YOLO
+    from model_architecture import load_model, identify_architecture, inference_arguments
     _check_cancelled(cancel_event)
     inference_started = time.perf_counter()
     device = choose_device(settings["device"], emit)
@@ -460,7 +464,8 @@ def predict_and_cache(settings: dict, images: list[Path], cache_path: Path,
                                "Select SenSoRTC's verified Python environment in Model Export. "
                                f"Details: {exc}") from exc
     emit("status", "Loading model and running batched inference ...")
-    model = YOLO(settings["model"])
+    architecture = settings.get("architecture") or identify_architecture(settings["model"])
+    model = load_model(settings["model"], architecture)
     names = _names_dict(model.names)
     index_of = {_normal_path(p): i for i, p in enumerate(images)}
     counts = np.zeros(len(images), dtype=np.int32)
@@ -469,15 +474,16 @@ def predict_and_cache(settings: dict, images: list[Path], cache_path: Path,
     with tempfile.TemporaryDirectory(prefix="cvw_recall_predict_") as tmp:
         manifest = Path(tmp) / "images.txt"
         manifest.write_text("\n".join(str(p) for p in images) + "\n", encoding="utf-8")
+        nms_text = "NMS not applicable (RT-DETR)" if architecture == "RT-DETR" else (f"NMS IoU={settings['nms_iou']} | agnostic_nms={settings.get('agnostic_nms', False)}")
         emit("log", f"Predicting {len(images)} images in batches of {settings['batch']} "
                     f"| imgsz={settings['imgsz']} | conf={CONF_FLOOR} "
-                    f"| NMS IoU={settings['nms_iou']} "
-                    f"| agnostic_nms={settings.get('agnostic_nms', False)} | device={device}")
-        stream = model.predict(source=str(manifest), conf=CONF_FLOOR,
+                    f"| {nms_text} | device={device}")
+        stream = model.predict(**inference_arguments(dict(source=str(manifest), conf=CONF_FLOOR,
                                imgsz=settings["imgsz"], batch=settings["batch"],
                                iou=settings["nms_iou"], max_det=settings["max_det"],
                                agnostic_nms=settings.get("agnostic_nms", False),
-                               device=device, stream=True, save=False, verbose=False)
+                               device=device, stream=True, save=False, verbose=False),
+                               architecture))
         try:
             for count, result in enumerate(stream, 1):
                 _check_cancelled(cancel_event)
@@ -533,8 +539,9 @@ def predict_and_cache(settings: dict, images: list[Path], cache_path: Path,
         "dataset": settings["source"], "class_names": names,
         "device": device, "created": datetime.now().isoformat(timespec="seconds"),
         "conf_floor": CONF_FLOOR, "imgsz": settings["imgsz"],
-        "batch": settings["batch"], "nms_iou": settings["nms_iou"],
-        "agnostic_nms": settings.get("agnostic_nms", False),
+        "batch": settings["batch"], "nms_iou": None if architecture == "RT-DETR" else settings["nms_iou"],
+        "agnostic_nms": False if architecture == "RT-DETR" else settings.get("agnostic_nms", False),
+        **({"architecture": architecture} if architecture else {}),
         "max_det": settings["max_det"],
         "inference_seconds": round(time.perf_counter() - inference_started, 3),
         "inference_python": sys.executable,
@@ -749,8 +756,9 @@ def evaluate(settings: dict, emit, *, cache_only: bool = False, cancel_event=Non
         "image_count": len(images), "class_id": class_id,
         "class_name": names.get(str(class_id), f"class_{class_id}"),
         "iou_match_threshold": settings["match_iou"],
-        "nms_iou_threshold": settings["nms_iou"],
-        "agnostic_nms": settings.get("agnostic_nms", False),
+        "nms_iou_threshold": None if meta.get("architecture") == "RT-DETR" else settings["nms_iou"],
+        "agnostic_nms": False if meta.get("architecture") == "RT-DETR" else settings.get("agnostic_nms", False),
+        **({"architecture": meta["architecture"]} if meta.get("architecture") else {}),
         "confidence_floor": CONF_FLOOR,
         "target_precision": settings["precision"],
         "target_reached": curve["target_reached"],
@@ -855,6 +863,7 @@ class RecallTestGUI:
         self.inputs = []
         self._build_ui()
         self.model_var.trace_add("write", lambda *_: self._refresh_runtime_hint())
+        self.model_var.trace_add("write", self._adapt_model_architecture)
         self._refresh_runtime_hint()
         if not self.embedded:
             self.root.protocol("WM_DELETE_WINDOW", self._close_standalone)
@@ -930,6 +939,7 @@ class RecallTestGUI:
             entry = ttk.Entry(controls, textvariable=var, width=9)
             entry.grid(row=1, column=i, sticky="ew", padx=(0, 9), pady=5)
             self.inputs.append(entry)
+            if var is self.nms_var: self.nms_entry = entry
         settings_row = ttk.Frame(frame)
         settings_row.grid(row=8, column=0, columnspan=3, sticky="w", pady=7)
         ttk.Label(settings_row, text="Split").pack(side="left", padx=(0, 7))
@@ -952,6 +962,7 @@ class RecallTestGUI:
         plots.pack(side="left", padx=(0, 25))
         agnostic = ttk.Checkbutton(options, text="Class-agnostic NMS", variable=self.agnostic_nms_var)
         agnostic.pack(side="left")
+        self.agnostic_check = agnostic
         self.inputs.extend((reuse, plots, agnostic))
         actions = ttk.Frame(frame)
         actions.grid(row=10, column=0, columnspan=3, sticky="w", pady=(5, 10))
@@ -1136,6 +1147,14 @@ class RecallTestGUI:
                     self._append_log("No Studio export metadata found: set image size to the engine's "
                                      "input dimensions; batch defaults to 1.")
 
+    def _adapt_model_architecture(self, *_):
+        from model_architecture import identify_architecture, RTDETR
+        rt = identify_architecture(self.model_var.get()) == RTDETR
+        if rt: self.agnostic_nms_var.set(False)
+        state = "disabled" if rt or self.busy else "normal"
+        self.nms_entry.configure(state=state)
+        self.agnostic_check.configure(state=state)
+
     def _refresh_runtime_hint(self):
         if Path(self.model_var.get().strip().strip('"')).suffix.lower() == ".engine":
             chosen = load_selection() or sys.executable
@@ -1218,6 +1237,8 @@ class RecallTestGUI:
             return
         try:
             settings = self._settings()
+            from model_architecture import choose_architecture
+            settings["architecture"] = choose_architecture(settings["model"], self.root)
         except ValueError as exc:
             messagebox.showerror("Invalid settings", str(exc), parent=self.root)
             return
@@ -1326,6 +1347,7 @@ class RecallTestGUI:
         for widget in self.inputs:
             widget.configure(state="normal")
         self._refresh_runtime_hint()
+        self._adapt_model_architecture()
         self.mode_choice.configure(state="readonly")
         self.split_choice.configure(state="readonly" if self.mode_var.get() == "Dataset YAML" else "disabled")
         for widget in self.inputs:

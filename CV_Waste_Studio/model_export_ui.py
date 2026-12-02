@@ -161,7 +161,7 @@ class ModelExportPanel(tk.Frame):
         self.model = tk.StringVar()
         self.model_name = tk.StringVar()
         self.output = tk.StringVar(value=str(self.logs_dir / "exports"))
-        self._row(body, 7, "YOLO checkpoint (.pt)", self.model,
+        self._row(body, 7, "Model checkpoint (.pt)", self.model,
                   lambda: self._choose_file(self.model, "Select trained model", [("PyTorch model", "*.pt")]))
         self._row(body, 8, "Exported model name", self.model_name)
         ttk.Label(body, text="For example: YOLO11L_1280_FP16. Extension is added automatically; blank = original name.",
@@ -206,6 +206,7 @@ class ModelExportPanel(tk.Frame):
         self.simplify_check.pack(side="left", padx=(0, 18))
         self.nms_check = ttk.Checkbutton(flags, text="Embed NMS", variable=self.nms)
         self.nms_check.pack(side="left")
+        self.model.trace_add("write", self._adapt_model_architecture)
         self._row(body, 20, "ONNX opset (optional)", self.opset)
         self.workspace_row = ttk.Frame(body)
         self.workspace_row.grid(row=21, column=0, columnspan=3, sticky="ew", pady=2)
@@ -264,6 +265,12 @@ class ModelExportPanel(tk.Frame):
         if selected:
             variable.set(selected)
 
+    def _adapt_model_architecture(self, *_):
+        from model_architecture import identify_architecture, RTDETR
+        rt = identify_architecture(self.model.get()) == RTDETR
+        if rt: self.nms.set(False)
+        self.nms_check.configure(state="disabled" if rt or self.fmt.get() == "litert" else "normal")
+
     def _format_changed(self):
         fmt = self.fmt.get()
         if fmt == "litert":
@@ -283,6 +290,7 @@ class ModelExportPanel(tk.Frame):
                                   (self.simplify_check, fmt != "litert"),
                                   (self.nms_check, fmt != "litert")):
             widget.configure(state="normal" if supported else "disabled")
+        self._adapt_model_architecture()
         self.workspace_entry.configure(state="normal" if fmt == "engine" else "disabled")
         self.device_combo.configure(state="disabled" if fmt in ("engine", "litert") else "readonly")
         # The format radio buttons are the source of truth. Update the summary
@@ -706,6 +714,10 @@ class ModelExportPanel(tk.Frame):
             return
         try:
             values = self._settings()
+            from model_architecture import choose_architecture
+            values["architecture"] = values.get("architecture") or choose_architecture(values["model"], self)
+            if values["architecture"] == "RT-DETR":
+                values["nms"] = False
         except (ValueError, OSError) as exc:
             messagebox.showerror("Invalid export settings", str(exc), parent=self)
             return

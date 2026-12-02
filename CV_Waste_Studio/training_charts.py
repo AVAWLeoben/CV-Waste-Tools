@@ -8,10 +8,10 @@ import tkinter as tk
 PLOTS = (
     ("Training losses", (("train/box_loss", "box", "#3C70D7"),
                          ("train/cls_loss", "cls", "#E68C3A"),
-                         ("train/dfl_loss", "dfl", "#27A28C")), False),
+                         ("train/dfl_loss", "dfl", "#27A28C"), ("train/giou_loss", "giou", "#7F60B5"), ("train/bbox_loss", "bbox", "#3C70D7")), False),
     ("Validation losses", (("val/box_loss", "box", "#3C70D7"),
                            ("val/cls_loss", "cls", "#E68C3A"),
-                           ("val/dfl_loss", "dfl", "#27A28C")), False),
+                           ("val/dfl_loss", "dfl", "#27A28C"), ("val/giou_loss", "giou", "#7F60B5"), ("val/bbox_loss", "bbox", "#3C70D7")), False),
     ("Precision / recall", (("metrics/precision(B)", "precision", "#3C70D7"),
                             ("metrics/recall(B)", "recall", "#E68C3A")), True),
     ("Detection mAP", (("metrics/mAP50(B)", "mAP50", "#3C70D7"),

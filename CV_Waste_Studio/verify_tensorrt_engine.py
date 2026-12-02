@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 
 
-def verify_engine(engine_file: str | Path, imgsz=640) -> dict:
+def verify_engine(engine_file: str | Path, imgsz=640, architecture=None) -> dict:
     os.environ['YOLO_AUTOINSTALL'] = 'False'
     engine_file = Path(engine_file).resolve()
     if not engine_file.is_file() or engine_file.suffix.lower() != '.engine':
@@ -21,7 +21,7 @@ def verify_engine(engine_file: str | Path, imgsz=640) -> dict:
     import tensorrt as trt
     import torch
     import numpy as np
-    from ultralytics import YOLO
+    from model_architecture import load_model
 
     if not torch.cuda.is_available():
         raise RuntimeError('CUDA is not available to the selected deployment interpreter.')
@@ -30,7 +30,7 @@ def verify_engine(engine_file: str | Path, imgsz=640) -> dict:
         raise ValueError('Invalid model image shape')
     # Model.predict uses the actual Ultralytics TensorRT loader: it handles the
     # Ultralytics metadata prefix before TRT engine deserialization correctly.
-    model = YOLO(str(engine_file), task=None)
+    model = load_model(str(engine_file), architecture)
     sample = np.zeros((dims[0], dims[1], 3), dtype=np.uint8)
     predictions = model.predict(source=sample, imgsz=dims, batch=1, device=0, verbose=False)
     if not isinstance(predictions, list) or not predictions:
@@ -46,9 +46,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('engine')
     parser.add_argument('--imgsz', required=True, help='JSON integer or [height,width]')
+    parser.add_argument('--architecture', choices=('YOLO', 'RT-DETR'))
     args = parser.parse_args(argv)
     try:
-        result = verify_engine(args.engine, json.loads(args.imgsz))
+        result = verify_engine(args.engine, json.loads(args.imgsz), args.architecture)
         print('STUDIO_ENGINE_VERIFICATION=' + json.dumps(result), flush=True)
         return 0
     except Exception as exc:

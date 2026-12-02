@@ -50,8 +50,8 @@ def parse_iteration_progress(line):
 # for troubleshooting, but consumed silently by the application's live graph.
 EPOCH_METRICS_PREFIX = "STUDIO_TRAIN_METRICS "
 EPOCH_METRIC_KEYS = frozenset((
-    "train/box_loss", "train/cls_loss", "train/dfl_loss",
-    "val/box_loss", "val/cls_loss", "val/dfl_loss",
+    "train/box_loss", "train/cls_loss", "train/dfl_loss", "train/giou_loss", "train/bbox_loss",
+    "val/box_loss", "val/cls_loss", "val/dfl_loss", "val/giou_loss", "val/bbox_loss",
     "metrics/precision(B)", "metrics/recall(B)",
     "metrics/mAP50(B)", "metrics/mAP50-95(B)",
 ))
@@ -250,7 +250,9 @@ class BestEpochTracker:
                       ("train/dfl_loss", "Train DFL"),
                       ("val/box_loss", "Val box"),
                       ("val/cls_loss", "Val cls"),
-                      ("val/dfl_loss", "Val DFL"))
+                      ("val/dfl_loss", "Val DFL"), ("train/giou_loss", "Train GIoU"),
+                      ("train/bbox_loss", "Train bbox"), ("val/giou_loss", "Val GIoU"),
+                      ("val/bbox_loss", "Val bbox"))
         losses = "     ·     ".join(f"{label} {m[key]:.3f}"
                                  for key, label in loss_pairs if key in m)
         return heading, validation or "Validation metrics pending", losses

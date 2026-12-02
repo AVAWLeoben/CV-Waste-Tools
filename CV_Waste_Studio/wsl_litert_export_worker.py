@@ -49,8 +49,8 @@ def main(argv=None, model_factory=None):
     (output / "wsl_export.pid").write_text(str(os.getpid()), encoding="utf-8")
     try:
         if model_factory is None:
-            from ultralytics import YOLO
-            model_factory = YOLO
+            from model_architecture import load_model
+            model_factory = lambda path: load_model(path, config.get("architecture"))
         from ultralytics.cfg import DEFAULT_CFG_DICT
         kwargs = {"format": config["format"], "imgsz": config["imgsz"],
                   "batch": config["batch"], "device": "cpu"}

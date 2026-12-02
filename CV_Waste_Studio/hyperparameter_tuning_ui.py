@@ -72,7 +72,7 @@ class HyperparameterTuningPanel(tk.Frame):
         main.pack(fill='both',expand=True)
         heading=ttk.Frame(main)
         heading.pack(fill='x',pady=(0,3))
-        ttk.Label(heading,text='YOLO hyperparameter tuning',font=('Segoe UI',14,'bold')).pack(side='left')
+        ttk.Label(heading,text='Model hyperparameter tuning',font=('Segoe UI',14,'bold')).pack(side='left')
         self.stop_btn=ttk.Button(heading,text='Stop tuning',style='Danger.TButton',state='disabled',command=self.stop)
         self.stop_btn.pack(side='right')
         actions=ttk.Frame(main)
@@ -155,7 +155,7 @@ class HyperparameterTuningPanel(tk.Frame):
             'yolo10n.pt','yolo10s.pt','yolo10m.pt','yolo10l.pt','yolo10x.pt',
             'yolo11n.pt','yolo11s.pt','yolo11m.pt','yolo11l.pt','yolo11x.pt',
             'yolo12n.pt','yolo12s.pt','yolo12m.pt','yolo12l.pt','yolo12x.pt',
-            'yolo26n.pt','yolo26s.pt','yolo26m.pt','yolo26l.pt','yolo26x.pt'),
+            'yolo26n.pt','yolo26s.pt','yolo26m.pt','yolo26l.pt','yolo26x.pt','rtdetr-l.pt','rtdetr-x.pt'),
             width=22).pack(side='left')
         ttk.Button(mrow,text='Choose .pt weights',command=lambda:self._file(
             self.model,'Choose trained checkpoint',[('PyTorch weights','*.pt')])).pack(side='left',padx=10)
@@ -202,7 +202,7 @@ class HyperparameterTuningPanel(tk.Frame):
                   wraplength=460).pack(side='left',fill='x',expand=True)
 
         ttk.Label(body,text='Check parameters to tune; adjust bounds (must stay within native search limits). '
-                  'Full native uses the selected engine’s default search space.',
+                  'Full native uses engine defaults for YOLO; RT-DETR uses compatible editable preset intervals.',
                   style='Muted.TLabel',wraplength=725).grid(row=19,column=0,columnspan=3,sticky='w',pady=(0,5))
         table=ttk.Frame(body)
         table.grid(row=20,column=0,columnspan=3,sticky='w',pady=(0,12))
@@ -213,11 +213,14 @@ class HyperparameterTuningPanel(tk.Frame):
         ttk.Label(table,text='Search boundary / suggestion',font=('Segoe UI',9,'bold')).grid(row=0,column=4,sticky='w',padx=6)
         self.boundary_labels={}
         self.space_widgets={}
+        self.architecture_checks={}
         for j,(key,(lo,hi)) in enumerate(RANGES.items(),1):
             enabled=tk.BooleanVar(value=key in PRESETS['Balanced'])
             low=tk.StringVar(value=f'{lo:g}')
             high=tk.StringVar(value=f'{hi:g}')
-            ttk.Checkbutton(table,variable=enabled).grid(row=j,column=0,sticky='w',padx=6,pady=2)
+            checkbox=ttk.Checkbutton(table,variable=enabled)
+            checkbox.grid(row=j,column=0,sticky='w',padx=6,pady=2)
+            self.architecture_checks[key]=checkbox
             ttk.Label(table,text=key,width=19).grid(row=j,column=1,sticky='w',padx=6,pady=2)
             ttk.Entry(table,textvariable=low,width=15).grid(row=j,column=2,padx=6,pady=2)
             ttk.Entry(table,textvariable=high,width=15).grid(row=j,column=3,padx=6,pady=2)
@@ -240,6 +243,7 @@ class HyperparameterTuningPanel(tk.Frame):
                     flag.set('')
             low.trace_add('write', update_suggestion)
             high.trace_add('write', update_suggestion)
+        self.model.trace_add("write", self._adapt_architecture)
         ttk.Separator(body).grid(row=21,column=0,columnspan=3,sticky='ew',pady=10)
         ttk.Label(body,text='04  Outputs',font=('Segoe UI',12,'bold')).grid(row=22,column=0,columnspan=3,sticky='w',pady=(0,8))
         self._row(body,23,'Tuning results root',self.output,
@@ -323,10 +327,19 @@ class HyperparameterTuningPanel(tk.Frame):
         selected=filedialog.askdirectory(parent=self,title='Select tuning results directory')
         if selected:var.set(selected)
 
+    def _adapt_architecture(self, *_):
+        from model_architecture import identify_architecture, RTDETR, RTDETR_UNUSED_TRAIN
+        rt = identify_architecture(self.model.get()) == RTDETR
+        for key, widget in self.architecture_checks.items():
+            disabled = rt and key in RTDETR_UNUSED_TRAIN
+            widget.configure(state="disabled" if disabled else "normal")
+            if disabled: self.space_widgets[key][0].set(False)
+
     def apply_preset(self):
         keys=set(PRESETS.get(self.preset.get(), ()))
         for key,(enabled,_,_) in self.space_widgets.items():
             enabled.set(key in keys)
+        self._adapt_architecture()
 
     def _update_engine(self):
         ray = self.engine.get() == 'ray'
@@ -685,6 +698,9 @@ class HyperparameterTuningPanel(tk.Frame):
             return
         try:
             settings=self.settings()
+            from model_architecture import choose_architecture
+            settings["architecture"] = settings.get("architecture") or choose_architecture(settings["model"], self)
+            settings=validate_settings(settings)
             root=Path(settings['output_dir'])
             name=settings['name'] or create_run_name()
             folder=root/name

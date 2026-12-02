@@ -29,6 +29,11 @@ def _build_model_filename(version, size):
     version_key = str(version).lower().strip()
     size_key = str(size).lower().strip()
 
+    if version_key in ("rt-detr", "rtdetr"):
+        if size_key not in ("l", "x"):
+            raise ValueError("RT-DETR model size must be l or x.")
+        return f"rtdetr-{size_key}.pt"
+
     if size_key not in ("n", "s", "m", "l", "x"):
         raise ValueError(f"Invalid YOLO model size: {size!r}")
 
@@ -1476,22 +1481,39 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     version = tk.StringVar(value="11")
     size = tk.StringVar(value="l")
-    field("YOLO version", 1)
-    ttk.Combobox(train_tab, textvariable=version, values=("8", "11", "26"),
-                 width=16, state="readonly").grid(row=1, column=1, sticky="w", pady=8)
+    from model_architecture import RTDETR, YOLO, identify_architecture, choose_architecture
+    model_type = tk.StringVar(value=YOLO)
+    model_row = ttk.Frame(train_tab)
+    model_row.grid(row=1, column=1, sticky="w", pady=8)
+    field("Model type / version", 1)
+    ttk.Combobox(model_row, textvariable=model_type, values=(YOLO, RTDETR),
+                 width=12, state="readonly").pack(side="left", padx=(0, 8))
+    version_picker = ttk.Combobox(model_row, textvariable=version, values=("8", "11", "26"), width=7, state="readonly")
+    version_picker.pack(side="left")
     field("Model size", 2)
-    ttk.Combobox(train_tab, textvariable=size, values=("n", "s", "m", "l", "x"),
-                 width=16, state="readonly").grid(row=2, column=1, sticky="w", pady=8)
+    size_picker = ttk.Combobox(train_tab, textvariable=size, values=("n", "s", "m", "l", "x"), width=16, state="readonly")
+    size_picker.grid(row=2, column=1, sticky="w", pady=8)
+    def adapt_model_type(*_):
+        is_rt = model_type.get() == RTDETR
+        version_picker.configure(state="disabled" if is_rt else "readonly")
+        size_picker.configure(values=("l", "x") if is_rt else ("n", "s", "m", "l", "x"))
+        if is_rt and size.get() not in ("l", "x"):
+            size.set("l")
+        cls_entry.configure(state="disabled" if is_rt else "normal")
+    def selected_version():
+        return "rtdetr" if model_type.get() == RTDETR else version.get()
     field("Pretrained weights (.pt)", 3)
     custom_weights = tk.StringVar()
     ttk.Entry(train_tab, textvariable=custom_weights).grid(row=3, column=1,
                                                             sticky="ew", pady=8)
 
     def choose_weights():
-        path = filedialog.askopenfilename(parent=root, title="Select existing YOLO weights",
-                                          filetypes=[("PyTorch YOLO weights", "*.pt")])
+        path = filedialog.askopenfilename(parent=root, title="Select existing Ultralytics weights",
+                                          filetypes=[("PyTorch Ultralytics weights", "*.pt")])
         if path:
             custom_weights.set(path)
+            found = identify_architecture(path)
+            if found: model_type.set(found)
 
     ttk.Button(train_tab, text="Browse...", command=choose_weights).grid(row=3, column=2,
                                                                            padx=(12, 0))
@@ -1531,7 +1553,13 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
         row=10, column=2, sticky="w", padx=(8, 0))
     field("CLS loss weight", 11)
     cls_weight = tk.StringVar(value="0.5")
-    ttk.Entry(train_tab, textvariable=cls_weight, width=15).grid(row=11, column=1, sticky="w")
+    cls_entry = ttk.Entry(train_tab, textvariable=cls_weight, width=15)
+    cls_entry.grid(row=11, column=1, sticky="w")
+    model_type.trace_add("write", adapt_model_type)
+    def adapt_custom_weights(*_):
+        found = identify_architecture(custom_weights.get())
+        if found: model_type.set(found)
+    custom_weights.trace_add("write", adapt_custom_weights)
     ttk.Label(train_tab, text="Default 0.5; higher values prioritize classification loss.",
               foreground="#555555", wraplength=260).grid(
         row=11, column=2, sticky="w", padx=(8, 0))
@@ -1742,7 +1770,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     annotate_field(4, "Pretrained model")
     anno_pretrained = tk.StringVar(value="yolo11l.pt")
     model_options = tuple(_build_model_filename(v, z)
-                          for v in ("8", "11", "26") for z in ("n", "s", "m", "l", "x"))
+                          for v in ("8", "11", "26") for z in ("n", "s", "m", "l", "x")) + ("rtdetr-l.pt", "rtdetr-x.pt")
     anno_pretrained_widget = ttk.Combobox(annotate_tab, textvariable=anno_pretrained,
                                           values=model_options, state="readonly", width=23)
     anno_pretrained_widget.grid(row=4, column=1, sticky="w", pady=7)
@@ -1751,8 +1779,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     anno_weights_widget = ttk.Entry(annotate_tab, textvariable=anno_weights)
     anno_weights_widget.grid(row=5, column=1, sticky="ew", pady=7)
     def browse_anno_model():
-        chosen = filedialog.askopenfilename(parent=root, title="Choose trained YOLO weights",
-                                             filetypes=[("YOLO weights", "*.pt")])
+        chosen = filedialog.askopenfilename(parent=root, title="Choose trained Ultralytics weights",
+                                             filetypes=[("Ultralytics weights", "*.pt")])
         if chosen:
             anno_weights.set(chosen)
     anno_browse_widget = ttk.Button(annotate_tab, text="Browse…", command=browse_anno_model)
@@ -1771,7 +1799,13 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Entry(annotate_tab, textvariable=anno_conf, width=16).grid(row=6, column=1, sticky="w")
     annotate_field(7, "NMS IoU (iou)")
     anno_iou = tk.StringVar(value="0.70")
-    ttk.Entry(annotate_tab, textvariable=anno_iou, width=16).grid(row=7, column=1, sticky="w")
+    anno_iou_entry = ttk.Entry(annotate_tab, textvariable=anno_iou, width=16)
+    anno_iou_entry.grid(row=7, column=1, sticky="w")
+    def adapt_anno_model(*_):
+        source = anno_weights.get() if anno_model_source.get() == "Trained .pt file" else anno_pretrained.get()
+        anno_iou_entry.configure(state="disabled" if identify_architecture(source) == RTDETR else "normal")
+    for var in (anno_model_source, anno_weights, anno_pretrained):
+        var.trace_add("write", adapt_anno_model)
     annotate_field(8, "Maximum detections (max_det)")
     anno_max_det = tk.StringVar(value="300")
     ttk.Entry(annotate_tab, textvariable=anno_max_det, width=16).grid(row=8, column=1, sticky="w")
@@ -1828,6 +1862,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             }
             try:
                 _settings(**annotation)
+                annotation["architecture"] = choose_architecture(annotation["model"], root)
             except (ValueError, OSError) as exc:
                 messagebox.showerror("Invalid pre-annotation settings", str(exc), parent=root)
                 return
@@ -1883,13 +1918,14 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 if model_weights and not Path(model_weights).expanduser().is_file():
                     raise ValueError(f"Weights file not found: {model_weights}")
                 if not model_weights:
-                    _build_model_filename(version.get(), size.get())
+                    _build_model_filename(selected_version(), size.get())
+                architecture = choose_architecture(model_weights, root) if model_weights else model_type.get()
                 n_batch = int(batch.get())
                 n_imgsz = int(imgsz.get())
                 n_workers = int(workers.get())
                 if n_workers < 0:
                     raise ValueError("Workers must be a non-negative integer.")
-                selected_cls_weight = _validate_cls_weight(cls_weight.get())
+                selected_cls_weight = 0.5 if architecture == RTDETR else _validate_cls_weight(cls_weight.get())
                 if n_batch <= 0 or n_imgsz <= 0:
                     raise ValueError("Batch and image size must be positive integers.")
                 duration_text = duration.get().strip().replace(",", ".")
@@ -1908,7 +1944,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     results = default_project
                 project_path = results or default_project
                 values.update({
-                    "version": version.get(), "size": size.get(),
+                    "version": selected_version(), "size": size.get(), "architecture": architecture,
                     "model_path": model_weights or None, "epochs": epochs,
                     "time": hours, "batch": n_batch, "imgsz": n_imgsz,
                     "cache": cache.get(), "workers": n_workers,
@@ -2085,7 +2121,7 @@ def autosplit_and_train_model(
     project=None, run_name="train", compact_progress=True, cls_weight=0.5,
     existing_data_yaml=None, cache="disk", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
-    training_overrides=None,
+    training_overrides=None, architecture=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2141,9 +2177,9 @@ def autosplit_and_train_model(
             if epochs <= 0:
                 raise ValueError("Epochs must be positive.")
         model_file = (str(Path(model_path).expanduser().resolve()) if model_path else
-                      _build_model_filename(version, size))
+                      _build_model_filename("rtdetr" if str(architecture).lower().replace("-", "") == "rtdetr" else version, size))
         if model_path and not Path(model_file).is_file():
-            raise FileNotFoundError(f"YOLO weights not found: {model_file}")
+            raise FileNotFoundError(f"Ultralytics weights not found: {model_file}")
 
     import yaml
     if existing_mode:
@@ -2199,7 +2235,8 @@ def autosplit_and_train_model(
     device = _normalize_device_choice(device)
     _ensure_gpu_pytorch(device, auto_install_cuda)
     _load_dependency("ultralytics", "ultralytics")
-    from ultralytics import YOLO
+    from model_architecture import load_model, identify_architecture, normalize_architecture, training_arguments
+    architecture = normalize_architecture(architecture) or identify_architecture(model_file)
     import torch
     selected_device = _select_training_device(device, torch)
 
@@ -2227,8 +2264,10 @@ def autosplit_and_train_model(
         print(f"Training {model_file} on existing train/val split (no resplitting)")
     else:
         print(f"Training {model_file} on {sum(split_result['counts'].values())} images")
+    print(f"Architecture: {architecture or 'auto'}", flush=True)
+    loss_label = "native RT-DETR losses" if architecture == "RT-DETR" else f"cls: {cls_weight:g}"
     print(f"Data: {yaml_file} | device: {selected_device} | image size: {imgsz} "
-          f"| cache: {cache} | workers: {workers} | cls: {cls_weight:g} "
+          f"| cache: {cache} | workers: {workers} | {loss_label} "
           f"| delete new disk cache: {cleanup_disk_cache and cache == 'disk'}")
     new_cache_files = set()
     manifest = cache_cleanup_manifest if cache == "disk" and cleanup_disk_cache else None
@@ -2241,7 +2280,10 @@ def autosplit_and_train_model(
         if manifest is not None:
             _save_disk_cache_manifest(manifest, new_cache_files)
     try:
-        training_model = YOLO(model_file)
+        training_model = load_model(model_file, architecture)
+        if type(getattr(training_model, "model", None)).__name__ == "RTDETRDetectionModel":
+            architecture = "RT-DETR"
+        kwargs = training_arguments(kwargs, architecture)
         trained = _train_with_compact_progress(training_model, kwargs, compact_progress)
         run_dir = getattr(getattr(training_model, "trainer", None), "save_dir", None)
         if run_dir is not None:

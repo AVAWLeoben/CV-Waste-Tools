@@ -51,7 +51,7 @@ PAGE_TEXT = {
     "recall": ("Precision / recall", "Evaluate recall at your required precision using reusable inference results."),
     "system": ("Environment & setup", "Verify the Conda environment, inspect GPU support and access logs."),
     "results": ("Training results", "Explore completed Ultralytics runs, training curves and validation plots."),
-    "comparison": ("Model comparison", "Train a queue of YOLO models sequentially and compare on the dataset test split."),
+    "comparison": ("Model comparison", "Train a queue of YOLO / RT-DETR models sequentially and compare on the dataset test split."),
     "tuning": ("Hyperparameter tuning", "Explore native Ultralytics tuning trials and validation performance."),
     "export": ("Model export", "Convert trained YOLO checkpoints for ONNX, TensorRT and LiteRT deployment."),
 }

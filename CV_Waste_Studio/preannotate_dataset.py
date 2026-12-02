@@ -42,14 +42,14 @@ def _settings(dataset_folder, model, conf, iou, max_det, imgsz, device,
     images, labels = annotation_paths(dataset_folder, labels_folder)
     model = str(model).strip()
     if not model:
-        raise ValueError("Select YOLO pretrained weights or a trained .pt model.")
+        raise ValueError("Select Ultralytics pretrained weights or a trained .pt model.")
     # Recognised pretrained model names may be downloaded automatically by
     # Ultralytics. Anything else must refer to an existing local weight file.
-    pretrained = re.fullmatch(r"(?:yolov8|yolo11|yolo26)[nsmxl]\.pt", model, re.I)
+    pretrained = re.fullmatch(r"(?:(?:yolov8|yolo11|yolo26)[nsmxl]|rtdetr-[lx])\.pt", model, re.I)
     if not pretrained:
         model_file = Path(model).expanduser()
         if model_file.suffix.lower() != ".pt" or not model_file.is_file():
-            raise FileNotFoundError(f"Select an existing YOLO .pt weights file: {model_file}")
+            raise FileNotFoundError(f"Select an existing Ultralytics .pt weights file: {model_file}")
         model = str(model_file.resolve())
     try:
         conf, iou = float(conf), float(iou)
@@ -70,7 +70,7 @@ def _settings(dataset_folder, model, conf, iou, max_det, imgsz, device,
 
 def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
                         imgsz=1280, device="auto", labels_folder=None,
-                        overwrite=False):
+                        overwrite=False, architecture=None):
     """Predict boxes for images and write normalized YOLO class/x/y/w/h lines.
 
     Skips already-labelled files by default. Writes every *new* label file,
@@ -104,16 +104,18 @@ def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
           "against your dataset YAML before training.", flush=True)
 
     # Lazy import: UI/tests do not need Ultralytics or torch installed.
-    from ultralytics import YOLO
-    detector = YOLO(model)
+    from model_architecture import load_model, identify_architecture, inference_arguments
+    architecture = architecture or identify_architecture(model)
+    detector = load_model(model, architecture)
     if hasattr(detector, "task") and detector.task not in (None, "detect"):
-        raise ValueError(f"Only object-detection YOLO models are supported (got {detector.task!r}).")
+        raise ValueError(f"Only object-detection models are supported (got {detector.task!r}).")
     print(f"Model classes: {getattr(detector, 'names', {})}", flush=True)
     predict_args = {"conf": conf, "iou": iou, "max_det": max_det,
                     "imgsz": imgsz, "verbose": False, "stream": True, "save": False}
     if device != "auto":
         predict_args["device"] = device
 
+    predict_args = inference_arguments(predict_args, architecture)
     saved = skipped = empty = detections = 0
     for i, image in enumerate(images, 1):
         label = labels_dir / image.relative_to(images_dir).with_suffix(".txt")

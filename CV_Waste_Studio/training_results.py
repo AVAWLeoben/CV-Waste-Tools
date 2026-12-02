@@ -23,8 +23,8 @@ ACCENT = "#405DE6"
 BORDER = "#DAE2EF"
 SURFACE = "#FFFFFF"
 GRAPH_KEYS = (
-    "train/box_loss", "train/cls_loss", "train/dfl_loss",
-    "val/box_loss", "val/cls_loss", "val/dfl_loss",
+    "train/box_loss", "train/cls_loss", "train/dfl_loss", "train/giou_loss", "train/bbox_loss",
+    "val/box_loss", "val/cls_loss", "val/dfl_loss", "val/giou_loss", "val/bbox_loss",
     "metrics/precision(B)", "metrics/recall(B)",
     "metrics/mAP50(B)", "metrics/mAP50-95(B)",
 )
@@ -218,7 +218,9 @@ class TrainingResultsPanel(tk.Frame):
         columns = (("epoch", "Epoch", 65), ("train/box_loss", "Train box", 95),
                    ("train/cls_loss", "Train cls", 95), ("train/dfl_loss", "Train dfl", 95),
                    ("val/box_loss", "Val box", 95), ("val/cls_loss", "Val cls", 95),
-                   ("val/dfl_loss", "Val dfl", 95), ("metrics/precision(B)", "Precision", 90),
+                   ("val/dfl_loss", "Val dfl", 95), ("train/giou_loss", "Train GIoU", 95),
+                   ("train/bbox_loss", "Train bbox", 95), ("val/giou_loss", "Val GIoU", 95),
+                   ("val/bbox_loss", "Val bbox", 95), ("metrics/precision(B)", "Precision", 90),
                    ("metrics/recall(B)", "Recall", 90), ("metrics/mAP50(B)", "mAP50", 90),
                    ("metrics/mAP50-95(B)", "mAP50–95", 100))
         self.table_columns = columns

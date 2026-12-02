@@ -1,3 +1,6 @@
+CV WASTE STUDIO v19 - YOLO & RT-DETR SUPPORT
+See V19_YOLO_RTDETR_SUPPORT.md for the v19 changes, launch guidance, and verification limits.
+
 CV WASTE STUDIO v15 — BAYESIAN TPE + ASHA (OPTIONAL)
 =============================================================
 Section 06 also offers Ray Tune Optuna TPE + ASHA with Conda compatibility
