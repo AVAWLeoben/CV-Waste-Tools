@@ -21,6 +21,7 @@ import time
 import traceback
 
 from augmentation_options import validate_augmentation
+from training_yaml_import import validate_patience
 from train_and_split_tool_GUI import _build_model_filename, _normalize_device_choice, resolve_existing_dataset_yaml
 from training_log import parse_iteration_progress, parse_epoch_metrics, parse_training_run_dir
 
@@ -96,6 +97,7 @@ def validate_settings(settings):
     batch = _positive_int(settings.get("batch", 4), "Training batch")
     imgsz = _positive_int(settings.get("imgsz", 640), "Image size")
     eval_batch = _positive_int(settings.get("eval_batch", 4), "Test batch")
+    patience = validate_patience(settings.get("patience", 100))
     epochs = settings.get("epochs", 100)
     duration = settings.get("time")
     if duration is not None:
@@ -117,7 +119,7 @@ def validate_settings(settings):
         "screening_mode": screening_mode,
         "output_dir": str(root), "cache": cache, "cleanup_disk_cache": bool(settings.get("cleanup_disk_cache", True)),
         "workers": workers, "batch": batch, "eval_batch": eval_batch,
-        "imgsz": imgsz, "epochs": epochs, "time": duration, "cls_weight": cls,
+        "imgsz": imgsz, "epochs": epochs, "time": duration, "patience": patience, "cls_weight": cls,
         "device": device, "auto_install_cuda": bool(settings.get("auto_install_cuda", False)),
         "augmentation": validate_augmentation(settings.get("augmentation")),
         "compact_progress": bool(settings.get("compact_progress", True)),
@@ -216,6 +218,7 @@ def _train_config(settings, model, project, name, batch):
         "dataset_paths": None, "train_after_split": True,
         "batch": batch, "imgsz": settings["imgsz"], "workers": settings["workers"],
         "epochs": settings["epochs"], "time": settings["time"],
+        "patience": settings.get("patience", 100),
         "cache": settings["cache"], "cleanup_disk_cache": settings["cleanup_disk_cache"],
         "cls_weight": settings["cls_weight"], "augmentation": settings["augmentation"],
         "device": settings["device"], "auto_install_cuda": settings["auto_install_cuda"],

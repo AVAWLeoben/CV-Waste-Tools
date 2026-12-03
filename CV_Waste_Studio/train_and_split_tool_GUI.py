@@ -64,7 +64,7 @@ def _normalize_device_choice(device):
 
 
 from augmentation_options import validate_augmentation, edit_augmentation
-from training_yaml_import import parse_training_yaml, validate_training_overrides
+from training_yaml_import import parse_training_yaml, validate_training_overrides, validate_patience
 
 
 def _validate_cls_weight(value):
@@ -1531,30 +1531,35 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Entry(durations, textvariable=duration, width=12).pack(side="left")
     duration_picker.bind("<<ComboboxSelected>>", lambda _event: duration.set(
         "100" if duration_mode.get() == "Epochs" else "1"))
-    field("Batch size", 6)
+    field("Early stopping (patience)", 6)
+    patience = tk.StringVar(value="100")
+    ttk.Entry(train_tab, textvariable=patience, width=15).grid(row=6, column=1, sticky="w")
+    ttk.Label(train_tab, text="Epochs without validation fitness improvement. 0 = disabled.",
+              foreground="#555555", wraplength=260).grid(row=6, column=2, sticky="w", padx=(8, 0))
+    field("Batch size", 7)
     batch = tk.StringVar(value="4")
-    ttk.Entry(train_tab, textvariable=batch, width=15).grid(row=6, column=1, sticky="w")
-    field("Image size (imgsz)", 7)
+    ttk.Entry(train_tab, textvariable=batch, width=15).grid(row=7, column=1, sticky="w")
+    field("Image size (imgsz)", 8)
     imgsz = tk.StringVar(value="640")
-    ttk.Entry(train_tab, textvariable=imgsz, width=15).grid(row=7, column=1, sticky="w")
-    field("Cache", 8)
+    ttk.Entry(train_tab, textvariable=imgsz, width=15).grid(row=8, column=1, sticky="w")
+    field("Cache", 9)
     cache = tk.StringVar(value="disk")
     ttk.Combobox(train_tab, textvariable=cache, values=("off", "ram", "disk"),
-                 width=15, state="readonly").grid(row=8, column=1, sticky="w", pady=8)
+                 width=15, state="readonly").grid(row=9, column=1, sticky="w", pady=8)
     ttk.Label(train_tab, text="disk = builds .npy files next to the images on the first epoch, "
               "then much faster. ram = fastest but needs lots of memory. "
               "Recommended for large images.", wraplength=600,
-              foreground="#555555").grid(row=9, column=1, columnspan=2, sticky="w")
-    field("Workers", 10)
+              foreground="#555555").grid(row=10, column=1, columnspan=2, sticky="w")
+    field("Workers", 11)
     workers = tk.StringVar(value="8")
-    ttk.Entry(train_tab, textvariable=workers, width=15).grid(row=10, column=1, sticky="w")
+    ttk.Entry(train_tab, textvariable=workers, width=15).grid(row=11, column=1, sticky="w")
     ttk.Label(train_tab, text="Dataloader worker processes. 0 = main process only (slowest).",
               wraplength=260, foreground="#555555").grid(
-        row=10, column=2, sticky="w", padx=(8, 0))
-    field("CLS loss weight", 11)
+        row=11, column=2, sticky="w", padx=(8, 0))
+    field("CLS loss weight", 12)
     cls_weight = tk.StringVar(value="0.5")
     cls_entry = ttk.Entry(train_tab, textvariable=cls_weight, width=15)
-    cls_entry.grid(row=11, column=1, sticky="w")
+    cls_entry.grid(row=12, column=1, sticky="w")
     model_type.trace_add("write", adapt_model_type)
     def adapt_custom_weights(*_):
         found = identify_architecture(custom_weights.get())
@@ -1562,16 +1567,16 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     custom_weights.trace_add("write", adapt_custom_weights)
     ttk.Label(train_tab, text="Default 0.5; higher values prioritize classification loss.",
               foreground="#555555", wraplength=260).grid(
-        row=11, column=2, sticky="w", padx=(8, 0))
-    field("Training device", 12)
+        row=12, column=2, sticky="w", padx=(8, 0))
+    field("Training device", 13)
     choices = {"auto": "Auto (prefer GPU)", "cpu": "CPU", "gpu": "GPU 0 (CUDA)"}
     device = tk.StringVar(value=choices["auto"])
     ttk.Combobox(train_tab, textvariable=device, values=tuple(choices.values()),
-                 width=25, state="readonly").grid(row=12, column=1, sticky="w", pady=8)
+                 width=25, state="readonly").grid(row=13, column=1, sticky="w", pady=8)
     cuda_install = tk.BooleanVar(value=False)
     cuda_checkbox = ttk.Checkbutton(train_tab, variable=cuda_install,
                                     text="Install CUDA PyTorch if needed (NVIDIA, opt-in)")
-    cuda_checkbox.grid(row=13, column=0, columnspan=3, sticky="w", pady=(0, 10))
+    cuda_checkbox.grid(row=14, column=0, columnspan=3, sticky="w", pady=(0, 10))
 
     def toggle_cuda(*_args):
         if device.get() == choices["gpu"]:
@@ -1582,8 +1587,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     device.trace_add("write", toggle_cuda)
     toggle_cuda()
-    field("Training results folder", 14)
-    ttk.Entry(train_tab, textvariable=results_folder).grid(row=14, column=1,
+    field("Training results folder", 15)
+    ttk.Entry(train_tab, textvariable=results_folder).grid(row=15, column=1,
                                                             sticky="ew", pady=8)
 
     def browse_results():
@@ -1594,27 +1599,27 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             results_custom = True
             results_folder.set(path)
 
-    ttk.Button(train_tab, text="Browse...", command=browse_results).grid(row=14, column=2,
+    ttk.Button(train_tab, text="Browse...", command=browse_results).grid(row=15, column=2,
                                                                            padx=(12, 0))
-    field("Run name", 15)
+    field("Run name", 16)
     run_name = tk.StringVar(value="train")
-    ttk.Entry(train_tab, textvariable=run_name).grid(row=15, column=1, sticky="ew")
+    ttk.Entry(train_tab, textvariable=run_name).grid(row=16, column=1, sticky="ew")
     compact_progress = tk.BooleanVar(value=True)
     ttk.Checkbutton(train_tab, variable=compact_progress,
                     text="Compact console log (live progress and graphs still update)").grid(
-        row=16, column=0, columnspan=3, sticky="w", pady=(12, 6))
+        row=17, column=0, columnspan=3, sticky="w", pady=(12, 6))
     ttk.Label(train_tab, text="Training creates model checkpoints and metrics in the results folder.",
-              foreground="#555555").grid(row=17, column=0, columnspan=3,
+              foreground="#555555").grid(row=18, column=0, columnspan=3,
                                            sticky="w", pady=(6, 0))
 
     cleanup_disk_cache = tk.BooleanVar(value=True)
     cleanup_box = ttk.Checkbutton(
         train_tab, variable=cleanup_disk_cache,
         text="Delete newly created disk .npy caches after training (also on error)")
-    cleanup_box.grid(row=18, column=0, columnspan=3, sticky="w", pady=(12, 5))
+    cleanup_box.grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 5))
     ttk.Label(train_tab, text="Existing .npy caches are preserved; images and labels are untouched.",
               foreground="#555555", wraplength=620).grid(
-        row=19, column=1, columnspan=2, sticky="w")
+        row=20, column=1, columnspan=2, sticky="w")
 
     def update_cache_cleanup(*_args):
         cleanup_box.state(["!disabled"] if cache.get() == "disk" else ["disabled"])
@@ -1629,9 +1634,9 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
         augmentation.update(values)
         augmentation_summary.set(f"{len(values)} custom settings" if values else "Library defaults")
     ttk.Button(train_tab, text="Augmentation…", command=lambda: edit_augmentation(
-        root, augmentation, apply_augmentation)).grid(row=20, column=0, sticky="w", pady=(12, 6))
+        root, augmentation, apply_augmentation)).grid(row=21, column=0, sticky="w", pady=(12, 6))
     ttk.Label(train_tab, textvariable=augmentation_summary).grid(
-        row=20, column=1, columnspan=2, sticky="w", padx=(8, 0))
+        row=21, column=1, columnspan=2, sticky="w", padx=(8, 0))
 
     def _training_yaml_preview(info):
         """Inspect the exact imported settings before altering the form."""
@@ -1673,7 +1678,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             elif "epochs" in ui:
                 duration_mode.set("Epochs")
                 duration.set(str(ui["epochs"]))
-            for key, var in (("batch", batch), ("imgsz", imgsz),
+            for key, var in (("patience", patience), ("batch", batch), ("imgsz", imgsz),
                              ("workers", workers), ("cache", cache),
                              ("cls", cls_weight)):
                 if key in ui:
@@ -1920,6 +1925,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 if not model_weights:
                     _build_model_filename(selected_version(), size.get())
                 architecture = choose_architecture(model_weights, root) if model_weights else model_type.get()
+                n_patience = validate_patience(patience.get())
                 n_batch = int(batch.get())
                 n_imgsz = int(imgsz.get())
                 n_workers = int(workers.get())
@@ -1946,7 +1952,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 values.update({
                     "version": selected_version(), "size": size.get(), "architecture": architecture,
                     "model_path": model_weights or None, "epochs": epochs,
-                    "time": hours, "batch": n_batch, "imgsz": n_imgsz,
+                    "time": hours, "patience": n_patience, "batch": n_batch, "imgsz": n_imgsz,
                     "cache": cache.get(), "workers": n_workers,
                     "cleanup_disk_cache": cleanup_disk_cache.get(),
                     "cls_weight": selected_cls_weight,
@@ -2121,7 +2127,7 @@ def autosplit_and_train_model(
     project=None, run_name="train", compact_progress=True, cls_weight=0.5,
     existing_data_yaml=None, cache="disk", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
-    training_overrides=None, architecture=None,
+    training_overrides=None, architecture=None, patience=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2153,6 +2159,8 @@ def autosplit_and_train_model(
     augmentation = validate_augmentation(augmentation)
     training_overrides = validate_training_overrides(training_overrides)
     if train_after_split:
+        if patience is not None:
+            patience = validate_patience(patience)
         batch = int(batch)
         imgsz = int(imgsz)
         if batch <= 0 or imgsz <= 0:
@@ -2252,6 +2260,11 @@ def autosplit_and_train_model(
     }
     kwargs.update(augmentation)
     kwargs.update(training_overrides)
+    # Explicit GUI setting wins; legacy jobs may still supply an advanced override.
+    if patience is not None:
+        kwargs["patience"] = patience
+    if "patience" in kwargs:
+        print(f"Early stopping patience: {kwargs['patience']} epochs (0 = disabled)", flush=True)
     if augmentation:
         print(f"Augmentation overrides: {augmentation}")
     if training_overrides:

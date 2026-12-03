@@ -1,5 +1,6 @@
-CV WASTE STUDIO v19 - YOLO & RT-DETR SUPPORT
+CV WASTE STUDIO v19.1 - YOLO & RT-DETR SUPPORT
 See V19_YOLO_RTDETR_SUPPORT.md for the v19 changes, launch guidance, and verification limits.
+See V19_1_EARLY_STOPPING.md for the Training and Model Comparison patience controls.
 
 CV WASTE STUDIO v15 — BAYESIAN TPE + ASHA (OPTIONAL)
 =============================================================
