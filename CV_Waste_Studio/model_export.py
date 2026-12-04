@@ -83,10 +83,13 @@ def is_jetson_environment(platform_name, machine, gpu=None):
 def tensorrt_versions_match(python_version, host_version):
     if not python_version or not host_version:
         return None
-    def numbers(text):
-        return tuple(int(v) for v in re.findall(r'\d+', str(text))[:4])
-    a, b = numbers(python_version), numbers(host_version)
-    return a == b if a and b else None
+    # JetPack package versions may include a fourth build component that
+    # Python bindings omit. Compare the release, not the package build.
+    def release(text):
+        match = re.match(r'^\s*(?:\d+:)?(\d+)\.(\d+)\.(\d+)(?!\d)', str(text))
+        return tuple(map(int, match.groups())) if match else None
+    a, b = release(python_version), release(host_version)
+    return a == b if a is not None and b is not None else None
 
 
 
@@ -201,6 +204,12 @@ def probe_export_environment(platform_name=None, machine=None):
                               ' differs from Python TensorRT ' + str(report['tensorrt']) +
                               '; select the matching SenSoRTC environment.'}
             else:
+                if report['jetson']:
+                    logger = trt.Logger(trt.Logger.WARNING)
+                    builder = trt.Builder(logger)
+                    if builder is None:
+                        raise RuntimeError("TensorRT builder initialization returned no builder.")
+                    del builder
                 report["formats"]["engine"] = {"available": True, "argument": "engine", "reason": "Ready"}
         except Exception as exc:
             report["errors"]["tensorrt"] = f"{type(exc).__name__}: {exc}"

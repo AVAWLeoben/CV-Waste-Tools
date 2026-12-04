@@ -135,6 +135,23 @@ class ModelExportCompatibilityTests(unittest.TestCase):
         self.assertTrue(all(cap['formats'][k]['available'] for k in ('onnx','engine','litert')))
         self.assertEqual(cap['install_package'],'tensorrt-cu13')
 
+    def test_jetson_build_suffix_and_builder_probe(self):
+        deps = self.fake_dependencies()
+        trt = deps['tensorrt']
+        trt.__version__ = '10.7.0'
+        trt.Logger = type('Logger', (), {'WARNING': 2, '__init__': lambda self, level: None})
+        with patch.dict(sys.modules, deps), \
+             patch('model_export.host_tensorrt_version', return_value='10.7.0.23'), \
+             patch('model_export.is_jetson_environment', return_value=True):
+            cap = probe_export_environment('linux', 'aarch64')
+            self.assertTrue(cap['formats']['engine']['available'])
+            self.assertTrue(cap['tensorrt_version_match'])
+            self.assertIsNone(cap['install_package'])
+            trt.Builder = lambda logger: None
+            self.assertFalse(probe_export_environment('linux', 'aarch64')['formats']['engine']['available'])
+            trt.__version__ = '10.8.0'
+            self.assertFalse(probe_export_environment('linux', 'aarch64')['formats']['engine']['available'])
+
     def test_windows_disables_litert(self):
         with patch.dict(sys.modules,self.fake_dependencies()):
             cap=probe_export_environment('win32','AMD64')
