@@ -126,7 +126,7 @@ class SelectionUITests(unittest.TestCase):
         self.panel._toggle(['1'])          # untick b
         self.panel._toggle(['2'])          # untick c
         self.assertEqual(self.panel.selected_images(), ['images/a.jpg'])
-        self.assertEqual(self.panel.tree.set('1', 'remove'), '☐')
+        self.assertEqual(self.panel.tree.set('1', 'remove'), '[ ]')
         with patch('dataset_sanitise_ui.simpledialog.askstring', return_value='DELETE') as ask:
             self.panel.apply()
         self.assertIn('delete 1 images', ask.call_args[0][1])
@@ -165,8 +165,8 @@ class SelectionUITests(unittest.TestCase):
         self.panel._close_review()
         self.panel.open_review()
         self.root.update()
-        self.assertEqual(self.panel.tree.set('1', 'remove'), '\u2610')
-        self.assertEqual(self.panel.tree.set('0', 'remove'), '\u2611')
+        self.assertEqual(self.panel.tree.set('1', 'remove'), '[ ]')
+        self.assertEqual(self.panel.tree.set('0', 'remove'), '[x]')
         self.assertEqual(self.panel.selected_images(), ['images/a.jpg', 'images/c.jpg'])
 
     def test_apply_button_in_review_window_uses_ticks(self):

@@ -100,8 +100,8 @@ class SanitiseUITests(unittest.TestCase):
             self.panel.save_candidates()
         with path.open(encoding='utf-8-sig', newline='') as inp:
             rows = list(csv.reader(inp))
-        self.assertEqual(rows[0], ['image_to_remove', 'paired_label_to_remove', 'boxes', 'ticked'])
-        self.assertEqual(rows[1], ['images/a.jpg', 'labels/a.txt', '', ''])
+        self.assertEqual(rows[0], ['image_to_remove', 'paired_label_to_remove', 'boxes', 'ticked', 'note'])
+        self.assertEqual(rows[1], ['images/a.jpg', 'labels/a.txt', '', '', ''])
 
     def test_settings_change_during_scan_invalidates_preview(self):
         self.panel.start_scan()

@@ -797,7 +797,8 @@ def _autosplit_combined_names(sources, eligible_images, label_for):
 
 
 def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
-                      ignore_empty_images=False, dataset_paths=None, output_dir=None):
+                      ignore_empty_images=False, dataset_paths=None, output_dir=None,
+                      oversample=None):
     """Combine one or more datasets into YOLO split lists, without copying images.
 
     ``dataset_path`` accepts one folder or a list of folders for compatibility.
@@ -820,6 +821,7 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
     import math
     from pathlib import Path
 
+    oversample = validate_oversample(oversample)
     weights = tuple(float(w) for w in weights)
     if (len(weights) != 3 or not all(math.isfinite(w) and w >= 0 for w in weights)
             or sum(weights) <= 0 or weights[0] <= 0):
@@ -935,6 +937,19 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
 
     images = [image for group in combined.values() for image in group]
     names, placeholders = _autosplit_combined_names(sources, images, label_for)
+    if oversample:
+        # Repeat train images that contain the chosen class; val/test stay untouched.
+        target_class = resolve_class_choice(oversample["class"], names)
+        with_class = [image for image in combined["train"]
+                      if target_class in _label_classes(label_for(image))]
+        extra = [image for image in with_class for _ in range(oversample["factor"] - 1)]
+        combined["train"] = combined["train"] + extra
+        stats["oversampled_images"] = len(with_class)
+        stats["oversample_extra_entries"] = len(extra)
+        class_name = names.get(target_class, target_class) if isinstance(names, dict) else target_class
+        print(f"Oversampling: {len(with_class)} train images contain class {target_class} ({class_name}); "
+              f"each listed {oversample['factor']}x in train.txt (+{len(extra)} entries). "
+              "Validation and test lists are unchanged.", flush=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     results = {}
     for kind, group in combined.items():
@@ -974,6 +989,46 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
         "output_dir": str(output_dir),
         **stats,
     }
+
+
+def validate_oversample(oversample):
+    """None, or {"class": id or name, "factor": int 2..20}."""
+    if not oversample:
+        return None
+    if not isinstance(oversample, dict):
+        raise ValueError("Oversampling must be a settings object.")
+    try:
+        factor = int(str(oversample.get("factor", 1)).strip())
+    except (TypeError, ValueError):
+        raise ValueError("Oversampling: repeat count must be a whole number.") from None
+    if factor == 1:
+        return None
+    if not 2 <= factor <= 20:
+        raise ValueError("Oversampling: repeat count must be from 1 to 20.")
+    if oversample.get("class") is None or not str(oversample.get("class")).strip():
+        raise ValueError("Oversampling: choose the class whose images are repeated.")
+    return {"class": oversample["class"], "factor": factor}
+
+
+def resolve_class_choice(value, names):
+    """Class id from an id, "id: name" or a name, checked against the dataset names."""
+    return best_model_metric._resolve_class(value, names)
+
+
+def _label_classes(label):
+    """Set of class ids in a YOLO label file (empty when missing)."""
+    classes = set()
+    if not label.is_file():
+        return classes
+    with label.open("r", encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            parts = line.split()
+            if parts and not parts[0].startswith("#"):
+                try:
+                    classes.add(int(float(parts[0])))
+                except ValueError:
+                    continue
+    return classes
 
 
 def resolve_existing_dataset_yaml(selection):
@@ -1454,9 +1509,40 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                    "from the dataset folders (or generated class_0 names).",
               wraplength=740, foreground="#555555").grid(
         row=7, column=0, columnspan=3, sticky="w", pady=(4, 12))
+    # Repeat images of a rare class in train.txt only (validation is untouched).
+    ttk.Label(split_tab, text="Oversample a class").grid(row=9, column=0, sticky="w", pady=8)
+    oversample_frame = ttk.Frame(split_tab)
+    oversample_frame.grid(row=9, column=1, columnspan=2, sticky="w", padx=12)
+    ttk.Label(oversample_frame, text="List train images containing").pack(side="left", padx=(0, 6))
+    oversample_class = tk.StringVar()
+
+    def fill_oversample_classes():
+        names = None
+        if class_names.get().strip():
+            names = dict(enumerate(n.strip() for n in class_names.get().split(",")))
+        else:
+            for source in sources:
+                try:
+                    names = _autosplit_read_names(Path(source))
+                except Exception:
+                    names = None
+                if names:
+                    break
+        oversample_class_box.configure(values=[f"{i}: {n}" for i, n in sorted((names or {}).items())])
+
+    oversample_class_box = ttk.Combobox(oversample_frame, textvariable=oversample_class, width=18,
+                                        postcommand=fill_oversample_classes)
+    oversample_class_box.pack(side="left", padx=(0, 6))
+    ttk.Label(oversample_frame, text="this many times:").pack(side="left", padx=(0, 6))
+    oversample_factor = tk.StringVar(value="1")
+    ttk.Spinbox(oversample_frame, from_=1, to=20, increment=1, width=5,
+                textvariable=oversample_factor).pack(side="left")
+    ttk.Label(split_tab, text="1 = off. Only train.txt gets the repeats; val and test are unchanged, "
+                              "so validation metrics stay honest.",
+              wraplength=740, foreground="#555555").grid(row=10, column=0, columnspan=3, sticky="w")
     ttk.Label(split_tab, text="Output: train.txt, val.txt, test.txt and autosplit_data.yaml.",
               wraplength=740, foreground="#555555").grid(
-        row=8, column=0, columnspan=3, sticky="w", pady=10)
+        row=11, column=0, columnspan=3, sticky="w", pady=10)
 
     # Only show the training settings when training is selected.
     yaml_header = ttk.Frame(train_tab)
@@ -1976,6 +2062,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     "dataset_paths": sources[:], "output_dir": out,
                     "weights": tuple(w / 100 for w in weights),
                     "ignore_empty_images": ignore_empty.get(),
+                    "oversample": validate_oversample({"class": oversample_class.get(),
+                                                       "factor": oversample_factor.get()}),
                     "class_names": names, "train_after_split": mode == "split_train",
                 }
                 default_project = str(out / "training_runs")
@@ -2193,6 +2281,7 @@ def autosplit_and_train_model(
     existing_data_yaml=None, cache="off", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
     training_overrides=None, architecture=None, patience=None, extra_best_metrics=None,
+    oversample=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2270,6 +2359,7 @@ def autosplit_and_train_model(
         split_result = autosplit_dataset(
             dataset_paths=dataset_paths, output_dir=output_dir,
             weights=weights, ignore_empty_images=ignore_empty_images,
+            oversample=oversample,
         )
         if split_result is None:
             return None

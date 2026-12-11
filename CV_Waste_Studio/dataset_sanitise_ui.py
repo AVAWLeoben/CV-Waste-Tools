@@ -16,6 +16,10 @@ studio_paths.install_dialog_defaults()
 
 from dataset_sanitiser import load_plan, validate_settings
 
+# Plain ASCII: many Linux Tk fonts lack ballot-box glyphs and print their escape code instead.
+CHECKED = "[x]"
+UNCHECKED = "[ ]"
+
 
 class DatasetSanitisePanel(ttk.Frame):
     def __init__(self, parent, *, env_python=None, export_python=None,
@@ -44,6 +48,8 @@ class DatasetSanitisePanel(ttk.Frame):
         self.device = tk.StringVar(value="auto")
         self.include_missing = tk.BooleanVar(value=False)
         self.min_boxes = tk.StringVar(value="1")
+        self.overlap_iou = tk.StringVar(value="0.5")
+        self.same_iou = tk.StringVar(value="0.7")
         self.status = tk.StringVar(value="Select a dataset and scan to preview any removals.")
         self.columnconfigure(1, weight=1)
         self.rowconfigure(12, weight=1)
@@ -61,11 +67,13 @@ class DatasetSanitisePanel(ttk.Frame):
         ttk.Entry(self, textvariable=self.source).grid(row=2, column=1, sticky="ew", pady=4)
         ttk.Button(self, text="Browse…", command=self._choose_source).grid(row=2, column=2, padx=(9, 0))
 
-        caption(3, "How to count boxes")
+        caption(3, "What to look for")
         methods = ttk.Frame(self)
         methods.grid(row=3, column=1, columnspan=2, sticky="w")
         ttk.Radiobutton(methods, text="Boxes in .txt labels", variable=self.method, value="labels").pack(side="left", padx=(0, 18))
-        ttk.Radiobutton(methods, text="Boxes found by model", variable=self.method, value="model").pack(side="left")
+        ttk.Radiobutton(methods, text="Boxes found by model", variable=self.method, value="model").pack(side="left", padx=(0, 18))
+        ttk.Radiobutton(methods, text="Overlapping labels (e.g. Cu and Fe on one object)",
+                        variable=self.method, value="overlap").pack(side="left")
 
         model_caption = caption(4, "Model (.pt / .engine / .onnx)")
         self.model_entry = ttk.Entry(self, textvariable=self.model)
@@ -89,7 +97,17 @@ class DatasetSanitisePanel(ttk.Frame):
         self.device_combo = ttk.Combobox(controls, values=("auto", "0", "cpu"),
                                          textvariable=self.device, width=6, state="readonly")
         self.device_combo.pack(side="left")
-        caption(6, "Minimum boxes per image")
+        overlap_caption = caption(5, "Overlap thresholds")
+        overlap_controls = ttk.Frame(self)
+        overlap_controls.grid(row=5, column=1, columnspan=2, sticky="w", pady=4)
+        ttk.Label(overlap_controls, text="Different classes IoU >=").pack(side="left", padx=(0, 4))
+        ttk.Entry(overlap_controls, textvariable=self.overlap_iou, width=6).pack(side="left", padx=(0, 14))
+        ttk.Label(overlap_controls, text="Same class IoU >=").pack(side="left", padx=(0, 4))
+        ttk.Entry(overlap_controls, textvariable=self.same_iou, width=6).pack(side="left", padx=(0, 10))
+        ttk.Label(overlap_controls, text="Lists images to check; nothing is ticked for removal by default.",
+                  foreground="#60718A").pack(side="left")
+        self.overlap_rows = [overlap_caption, overlap_controls]
+        min_caption = caption(6, "Minimum boxes per image")
         filters = ttk.Frame(self)
         filters.grid(row=6, column=1, columnspan=2, sticky="w", pady=(4, 10))
         threshold = ttk.Frame(filters)
@@ -104,6 +122,7 @@ class DatasetSanitisePanel(ttk.Frame):
             filters, text="Also remove images with missing .txt labels (normally only existing .txt files are counted)",
             variable=self.include_missing)
         self.missing_toggle.pack(side="top", anchor="w", pady=(4, 0))
+        self.count_rows = [min_caption, filters]
 
         caption(7, "Output behaviour")
         destinations = ttk.Frame(self)
@@ -159,7 +178,8 @@ class DatasetSanitisePanel(ttk.Frame):
         self.preview.configure(yscrollcommand=scrollbar.set)
         self._write("Preview will list candidate image/label removals and progress.\n")
         for var in (self.method, self.action, self.source, self.output, self.model,
-                    self.conf, self.imgsz, self.batch, self.device, self.include_missing, self.min_boxes):
+                    self.conf, self.imgsz, self.batch, self.device, self.include_missing, self.min_boxes,
+                    self.overlap_iou, self.same_iou):
             var.trace_add("write", self._invalidate)
         self._refresh_method()
         self.method.trace_add("write", lambda *_: self._refresh_method())
@@ -177,7 +197,9 @@ class DatasetSanitisePanel(ttk.Frame):
     # ---- candidate review window -------------------------------------------
     def _fill_candidates(self, records):
         """New preview: tick every candidate and open the review window."""
-        self.checked = {str(index) for index in range(len(records))}
+        # Overlap findings are things to check, so nothing starts ticked for removal.
+        overlap = bool(self.summary and self.summary["settings"].get("method") == "overlap")
+        self.checked = set() if overlap else {str(index) for index in range(len(records))}
         self.candidates_loaded = True
         self.review_btn.configure(state="normal" if records else "disabled")
         self._update_selection_text()
@@ -219,13 +241,16 @@ class DatasetSanitisePanel(ttk.Frame):
         self.select_none_btn.pack(side="left", padx=(8, 0))
         self.open_image_btn = ttk.Button(picker, text="Open image", command=self._open_focused)
         self.open_image_btn.pack(side="left", padx=(8, 0))
+        ttk.Button(picker, text="Open label", command=lambda: self._open_focused(label=True)).pack(
+            side="left", padx=(8, 0))
         ttk.Label(picker, textvariable=self.selection_text, foreground="#60718A").pack(side="left", padx=(14, 0))
-        tree = ttk.Treeview(body, columns=("remove", "boxes", "image", "label"),
+        tree = ttk.Treeview(body, columns=("remove", "boxes", "image", "label", "note"),
                             show="headings", selectmode="extended")
         for column, title, width, stretch, anchor in (("remove", "Remove", 70, False, "center"),
                                                       ("boxes", "Boxes", 60, False, "center"),
-                                                      ("image", "Image", 520, True, "w"),
-                                                      ("label", "Label", 380, True, "w")):
+                                                      ("image", "Image", 380, True, "w"),
+                                                      ("label", "Label", 300, True, "w"),
+                                                      ("note", "Overlap", 360, True, "w")):
             tree.heading(column, text=title)
             tree.column(column, width=width, stretch=stretch, anchor=anchor)
         tree.heading("remove", text="Remove", command=self._toggle_all_heading)
@@ -240,9 +265,10 @@ class DatasetSanitisePanel(ttk.Frame):
         for index, record in enumerate(self.summary["remove"]):
             iid = str(index)
             boxes = record.get("boxes")
-            tree.insert("", "end", iid=iid, values=("\u2611" if iid in self.checked else "\u2610",
+            tree.insert("", "end", iid=iid, values=(CHECKED if iid in self.checked else UNCHECKED,
                                                     "" if boxes is None else boxes,
-                                                    record["image"], record["label"] or "(no label)"))
+                                                    record["image"], record["label"] or "(no label)",
+                                                    record.get("note", "")))
         bottom = ttk.Frame(body)
         bottom.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         destination = ("Delete ticked images from the original dataset" if self.preview_settings and
@@ -270,7 +296,7 @@ class DatasetSanitisePanel(ttk.Frame):
         else:
             self.checked.discard(iid)
         if self.tree is not None:
-            self.tree.set(iid, "remove", "\u2611" if value else "\u2610")
+            self.tree.set(iid, "remove", CHECKED if value else UNCHECKED)
 
     def _toggle(self, iids):
         iids = list(iids)
@@ -316,17 +342,20 @@ class DatasetSanitisePanel(ttk.Frame):
             self._open_image(iid)
         return "break"
 
-    def _open_focused(self):
+    def _open_focused(self, label=False):
         if self.tree is None:
             return
         iid = self.tree.focus() or next(iter(self.tree.selection()), "")
         if iid:
-            self._open_image(iid)
+            self._open_image(iid, label=label)
 
-    def _open_image(self, iid):
+    def _open_image(self, iid, label=False):
         if not self.summary:
             return
-        path = Path(self.summary["settings"]["source"]) / self.summary["remove"][int(iid)]["image"]
+        record = self.summary["remove"][int(iid)]
+        if label and not record["label"]:
+            return
+        path = Path(self.summary["settings"]["source"]) / (record["label"] if label else record["image"])
         try:
             if os.name == "nt":
                 os.startfile(str(path))  # type: ignore[attr-defined]
@@ -353,7 +382,7 @@ class DatasetSanitisePanel(ttk.Frame):
         total = len(self.summary["remove"])
         chosen = len(self.checked)
         self.selection_text.set(f"{chosen} of {total} ticked for removal. "
-                                "Click \u2611 or press Space to toggle; double-click a row to view.")
+                                "Click the Remove column or press Space to toggle; double-click a row to view.")
         ready = not self.busy and self.plan_path is not None and chosen > 0
         self.apply_btn.configure(state="normal" if ready else "disabled")
         if self.review_apply_btn is not None:
@@ -374,6 +403,11 @@ class DatasetSanitisePanel(ttk.Frame):
 
     def _refresh_method(self):
         model_mode = self.method.get() == "model"
+        overlap_mode = self.method.get() == "overlap"
+        for widget in self.overlap_rows:
+            widget.grid() if overlap_mode else widget.grid_remove()
+        for widget in self.count_rows:
+            widget.grid_remove() if overlap_mode else widget.grid()
         self.model_entry.configure(state="normal" if model_mode else "disabled")
         self.model_browse.configure(state="normal" if model_mode else "disabled")
         for label, field in self.model_controls:
@@ -426,6 +460,7 @@ class DatasetSanitisePanel(ttk.Frame):
             "action": self.action.get(), "output": self.output.get(), "model": self.model.get(),
             "conf": self.conf.get(), "imgsz": self.imgsz.get(), "batch": self.batch.get(),
             "device": self.device.get(), "include_missing": self.include_missing.get(),
+            "iou": self.overlap_iou.get(), "same_iou": self.same_iou.get(),
             "min_boxes": self.min_boxes.get()})
         if settings["method"] == "model":
             architecture = None
@@ -504,13 +539,14 @@ class DatasetSanitisePanel(ttk.Frame):
         try:
             with Path(target).open("w", newline="", encoding="utf-8-sig") as out:
                 writer = csv.writer(out)
-                writer.writerow(["image_to_remove", "paired_label_to_remove", "boxes", "ticked"])
+                writer.writerow(["image_to_remove", "paired_label_to_remove", "boxes", "ticked", "note"])
                 ticked = set(self.selected_images()) if self.candidates_loaded else None
                 for record in self.summary["remove"]:
                     boxes = record.get("boxes")
                     writer.writerow([record["image"], record["label"] or "",
                                      "" if boxes is None else boxes,
-                                     "" if ticked is None else ("yes" if record["image"] in ticked else "no")])
+                                     "" if ticked is None else ("yes" if record["image"] in ticked else "no"),
+                                     record.get("note", "")])
             self._write("Candidate list saved: " + target)
         except OSError as exc:
             messagebox.showerror("Cannot save preview", str(exc), parent=self._dialog_parent())
@@ -604,13 +640,17 @@ class DatasetSanitisePanel(ttk.Frame):
             try:
                 self.summary = load_plan(self.plan_path)
                 n = len(self.summary["remove"])
-                self.status.set(f"Preview ready: {n} candidate images found, "
-                                f"{self.summary['total'] - n} retained. Untick any you want to keep, "
-                                "then press Apply. No files changed yet.")
+                if self.summary["settings"].get("method") == "overlap":
+                    self.status.set(f"{n} images have overlapping labels. Check them (Open image / Open label); "
+                                    "tick only images you want removed. No files changed.")
+                else:
+                    self.status.set(f"Preview ready: {n} candidate images found, "
+                                    f"{self.summary['total'] - n} retained. Untick any you want to keep, "
+                                    "then press Apply. No files changed yet.")
                 self._fill_candidates(self.summary["remove"])
                 self._write(f"PREVIEW: {n} candidates opened in the review window; full plan in {self.plan_path}")
-                self.apply_btn.configure(state="normal" if n else "disabled")
                 self.preview_btn.configure(state="normal")
+                self._update_selection_text()
             except (OSError, ValueError, KeyError) as exc:
                 self.status.set("Preview could not be loaded: " + str(exc))
                 self.plan_path = None

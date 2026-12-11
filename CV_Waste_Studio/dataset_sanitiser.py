@@ -78,8 +78,8 @@ def count_label_boxes(label):
 def validate_settings(settings):
     source = _root(settings.get("source", ""))
     method = settings.get("method", "labels")
-    if method not in ("labels", "model"):
-        raise ValueError("Choose either existing label files or Ultralytics model inference.")
+    if method not in ("labels", "model", "overlap"):
+        raise ValueError("Choose label boxes, model inference or overlapping labels.")
     action = settings.get("action", "copy")
     if action not in ("copy", "inplace"):
         raise ValueError("Choose a cleaned copy or in-place removal.")
@@ -87,6 +87,15 @@ def validate_settings(settings):
     values = {"source": str(source), "method": method, "action": action, "output": output,
               "include_missing": bool(settings.get("include_missing", False)),
               "min_boxes": _min_boxes(settings.get("min_boxes", 1))}
+    if method == "overlap":
+        try:
+            iou = float(str(settings.get("iou", 0.5)).replace(",", "."))
+            same_iou = float(str(settings.get("same_iou", 0.7)).replace(",", "."))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Overlap thresholds must be numbers.") from exc
+        if not (0 < iou <= 1 and 0 < same_iou <= 1):
+            raise ValueError("Overlap thresholds (IoU) must be greater than 0 and at most 1.")
+        values.update(iou=iou, same_iou=same_iou)
     if method == "model":
         model = Path(str(settings.get("model", ""))).expanduser().resolve()
         if not model.is_file() or model.suffix.lower() not in {".pt", ".engine", ".onnx"}:
@@ -189,6 +198,8 @@ def scan_dataset(settings, plan_path):
         from model_architecture import load_model
         print(f"Using Model: {values['model']} | conf={values['conf']:g} | imgsz={values['imgsz']}", flush=True)
         counts = _detect_counts(load_model(values["model"], values.get("architecture")), [image for image, _ in pairs], values)
+    elif values["method"] == "overlap":
+        return _scan_overlaps(values, source, pairs, plan_path)
     else:
         counts = (count_label_boxes(label) if label else None for _, label in pairs)
     min_boxes = values["min_boxes"]
@@ -212,6 +223,56 @@ def scan_dataset(settings, plan_path):
                             "label_stat": _fingerprint(label) if label else None})
         if values["method"] == "labels" and (i % 1000 == 0 or i == len(pairs)):
             print(f"SCAN_PROGRESS {i}/{len(pairs)}", flush=True)
+    return _write_plan(values, pairs, removed, all_images, missing, plan_path)
+
+
+def _dataset_names(source):
+    """Class names from a YAML in the dataset folder, if any (for readable notes)."""
+    import yaml
+    for name in ("data.yaml", "dataset.yaml", "autosplit_data.yaml"):
+        path = source / name
+        if path.is_file():
+            try:
+                names = (yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}).get("names")
+            except Exception:
+                return {}
+            if isinstance(names, list):
+                return dict(enumerate(names))
+            if isinstance(names, dict):
+                return {int(k): v for k, v in names.items()}
+    return {}
+
+
+def _scan_overlaps(values, source, pairs, plan_path):
+    """List images whose labels hold overlapping boxes (e.g. Cu and Fe on one object)."""
+    from label_overlap_scan import overlaps_in_file
+    names = _dataset_names(source)
+    label_name = lambda c: str(names.get(c, c))
+    print(f"Looking for overlapping labels: different classes IoU >= {values['iou']:g}, "
+          f"same class IoU >= {values['same_iou']:g}", flush=True)
+    removed, all_images, missing, pairs_found = [], [], 0, 0
+    for i, (image, label) in enumerate(pairs, 1):
+        rel_image = str(image.relative_to(source))
+        all_images.append(rel_image)
+        if label is None:
+            missing += 1
+        else:
+            hits = overlaps_in_file(label, values["iou"], values["same_iou"])
+            if hits:
+                pairs_found += len(hits)
+                note = "; ".join(f"{label_name(h['class_a'])}/{label_name(h['class_b'])} IoU {h['iou']:.2f} "
+                                 f"(lines {h['line_a']}+{h['line_b']})" for h in hits)
+                removed.append({"image": rel_image, "label": str(label.relative_to(source)),
+                                "boxes": count_label_boxes(label), "note": note,
+                                "overlaps": hits, "image_stat": _fingerprint(image),
+                                "label_stat": _fingerprint(label)})
+        if i % 1000 == 0 or i == len(pairs):
+            print(f"SCAN_PROGRESS {i}/{len(pairs)}", flush=True)
+    print(f"Overlapping box pairs: {pairs_found} in {len(removed)} images", flush=True)
+    return _write_plan(values, pairs, removed, all_images, missing, plan_path)
+
+
+def _write_plan(values, pairs, removed, all_images, missing, plan_path):
     manifest = {"format": PLAN_FORMAT, "settings": values, "total": len(pairs),
                 "remove": removed, "all_images": all_images, "missing_labels": missing,
                 "scanned_at": datetime.now(timezone.utc).isoformat()}

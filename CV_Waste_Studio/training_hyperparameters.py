@@ -25,14 +25,16 @@ FIELDS = {
     'cls': ('Classification loss weight (cls)', 0.0, 100.0, 0.1, 0.5,
             'Higher values favour classification over box accuracy.'),
     'dfl': ('DFL loss weight', 0.0, 100.0, 0.1, 1.5, 'Distribution focal loss (box edges).'),
+    'cls_pw': ('Class balancing power (cls_pw)', 0.0, 1.0, 0.1, 0.0,
+               'Weights rare classes up by inverse class frequency. 0 = off, 0.5 = moderate, 1 = full.'),
 }
 GROUPS = (
     ('Optimizer and learning rate', ('optimizer', 'lr0', 'lrf', 'cos_lr', 'momentum', 'weight_decay')),
     ('Warmup', ('warmup_epochs', 'warmup_momentum', 'warmup_bias_lr')),
-    ('Loss weights (YOLO only)', ('box', 'cls', 'dfl')),
+    ('Loss weights (YOLO only)', ('box', 'cls', 'dfl', 'cls_pw')),
 )
 KEYS = frozenset(FIELDS) | {'optimizer', 'cos_lr'}
-LOSS_KEYS = ('box', 'cls', 'dfl')
+LOSS_KEYS = ('box', 'cls', 'dfl', 'cls_pw')
 
 
 def _number(value):

@@ -60,6 +60,22 @@ def label_files(folder):
     return sorted(p for p in root.rglob("*.txt") if p.name.lower() not in skip)
 
 
+def overlaps_in_file(path, iou=0.5, same_iou=0.7):
+    """Overlapping box pairs in one label file (without the label_file key)."""
+    boxes = _read_boxes(Path(path))
+    found = []
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            a, b = boxes[i], boxes[j]
+            overlap = box_iou(a, b)
+            same = a[1] == b[1]
+            if overlap >= (same_iou if same else iou):
+                found.append({"kind": "same class" if same else "different classes",
+                              "line_a": a[0], "class_a": a[1], "line_b": b[0], "class_b": b[1],
+                              "iou": round(overlap, 4)})
+    return found
+
+
 def scan_label_overlaps(folder, iou=0.5, same_iou=0.7):
     """Return (findings, files_scanned, files_with_findings)."""
     if not (0 < iou <= 1 and 0 < same_iou <= 1):
@@ -68,20 +84,8 @@ def scan_label_overlaps(folder, iou=0.5, same_iou=0.7):
     findings, files, flagged = [], 0, 0
     for path in label_files(root):
         files += 1
-        boxes = _read_boxes(path)
-        hits = 0
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
-                a, b = boxes[i], boxes[j]
-                overlap = box_iou(a, b)
-                same = a[1] == b[1]
-                if overlap >= (same_iou if same else iou):
-                    hits += 1
-                    findings.append({
-                        "label_file": str(path.relative_to(root)),
-                        "kind": "same class" if same else "different classes",
-                        "line_a": a[0], "class_a": a[1], "line_b": b[0], "class_b": b[1],
-                        "iou": round(overlap, 4)})
+        hits = overlaps_in_file(path, iou, same_iou)
+        findings.extend({"label_file": str(path.relative_to(root)), **hit} for hit in hits)
         flagged += bool(hits)
     return findings, files, flagged
 
