@@ -594,10 +594,7 @@ class Studio:
         # managed UI is left running; there is no secondary tool window.
         python = env_python(self.env)
         if not _same_executable(sys.executable, str(python)):
-            args = [str(python), "-u", str(APP_DIR / "greenplast_launcher.py"),
-                    "--env-prefix", str(self.env), "--conda-exe", str(self.conda)]
-            if self.allow_multiple:
-                args.append("--new-instance")
+            args = _managed_launch_args(self.env, self.conda, self.allow_multiple)
             flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
             try:
                 subprocess.Popen(args, cwd=str(APP_DIR), env=process_environment(self.env),
@@ -1091,6 +1088,39 @@ class Studio:
         self.root.mainloop()
 
 
+def _managed_launch_args(env, conda, allow_multiple):
+    args = [str(env_python(env)), "-u", str(APP_DIR / "greenplast_launcher.py"),
+            "--env-prefix", str(env), "--conda-exe", str(conda)]
+    if allow_multiple:
+        args.append("--new-instance")
+    return args
+
+
+def handoff_to_cached_environment(allow_multiple=False):
+    """Start the managed environment directly when a verified setup is cached.
+
+    Called from Conda base before any window exists, so Studio opens once
+    instead of showing a base-Python window that closes and reopens.
+    Returns True when the managed launcher was started.
+    """
+    try:
+        cached = cached_environment()
+    except Exception:
+        return False
+    if not cached:
+        return False  # first run, repair or forced recheck: keep the setup window
+    conda, env, _details = cached
+    if _same_executable(sys.executable, str(env_python(env))):
+        return False
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        subprocess.Popen(_managed_launch_args(env, conda, allow_multiple), cwd=str(APP_DIR),
+                         env=process_environment(env), stdin=subprocess.DEVNULL, creationflags=flags)
+    except OSError:
+        return False  # fall back to the setup window, which reports the error
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Unified CV Waste Studio")
     parser.add_argument("--env-prefix", default=None)
@@ -1106,6 +1136,8 @@ def main(argv=None):
                       os.environ.get("CV_WASTE_STUDIO_NEW_INSTANCE") == "1")
     if not allow_multiple and another_instance_running():
         activate_existing_window()
+        return
+    if not args.env_prefix and handoff_to_cached_environment(allow_multiple):
         return
     try:
         prepared = None
