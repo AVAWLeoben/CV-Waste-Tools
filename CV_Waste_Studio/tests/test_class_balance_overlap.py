@@ -126,6 +126,29 @@ class OverlapMode(unittest.TestCase):
         self.assertFalse((self.source / 'images/dup.jpg').exists())
         self.assertTrue((self.source / 'images/double.jpg').exists())
 
+    def test_overlap_review_export_for_web(self):
+        import csv, json
+        from dataset_sanitise_ui import write_overlap_review
+        plan = sanitise.scan_dataset({'source': str(self.source), 'method': 'overlap', 'action': 'inplace'}, self.plan)
+        self.assertEqual(plan['class_names'], {'0': 'Cu', '1': 'Fe'})
+        json_path, csv_path = write_overlap_review(plan, self.home / 'out' / 'review.json')
+        data = json.loads(json_path.read_text())
+        self.assertEqual(data['format'], 'cv-waste-overlap-review-v1')
+        self.assertEqual(data['iou'], 0.5)
+        entries = {Path(e['image']).stem: e for e in data['images']}
+        self.assertEqual(sorted(entries), ['double', 'dup'])
+        self.assertEqual(entries['double']['label'], 'labels/double.txt')
+        finding = entries['double']['findings'][0]
+        self.assertEqual((finding['a']['line'], finding['a']['name'], finding['b']['line'], finding['b']['name']),
+                         (1, 'Cu', 2, 'Fe'))
+        for got, want in zip(finding['a']['box'], [0.4, 0.4, 0.6, 0.6]):
+            self.assertAlmostEqual(got, want, places=5)
+        self.assertGreater(finding['iou'], 0.8)
+        with csv_path.open(encoding='utf-8-sig') as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r['name_a'] for r in rows}, {'Cu', 'Fe'})
+
     def test_thresholds(self):
         plan = sanitise.scan_dataset({'source': str(self.source), 'method': 'overlap', 'action': 'inplace',
                                       'iou': '0,95'}, self.plan)

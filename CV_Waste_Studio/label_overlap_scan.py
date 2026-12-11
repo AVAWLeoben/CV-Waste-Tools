@@ -61,7 +61,9 @@ def label_files(folder):
 
 
 def overlaps_in_file(path, iou=0.5, same_iou=0.7):
-    """Overlapping box pairs in one label file (without the label_file key)."""
+    """Overlapping box pairs in one label file (without the label_file key).
+
+    box_a / box_b are the normalised [x1, y1, x2, y2] corners of each box."""
     boxes = _read_boxes(Path(path))
     found = []
     for i in range(len(boxes)):
@@ -72,7 +74,9 @@ def overlaps_in_file(path, iou=0.5, same_iou=0.7):
             if overlap >= (same_iou if same else iou):
                 found.append({"kind": "same class" if same else "different classes",
                               "line_a": a[0], "class_a": a[1], "line_b": b[0], "class_b": b[1],
-                              "iou": round(overlap, 4)})
+                              "iou": round(overlap, 4),
+                              "box_a": [round(v, 6) for v in a[2:]],
+                              "box_b": [round(v, 6) for v in b[2:]]})
     return found
 
 
@@ -94,7 +98,7 @@ def write_report(findings, destination):
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with destination.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
+        writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(findings)
     return destination

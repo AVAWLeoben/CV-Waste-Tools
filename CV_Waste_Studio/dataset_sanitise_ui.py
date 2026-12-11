@@ -276,7 +276,9 @@ class DatasetSanitisePanel(ttk.Frame):
                        "Create cleaned copy without the ticked images")
         ttk.Label(bottom, text=destination, foreground="#60718A").pack(side="left")
         ttk.Button(bottom, text="Close", command=self._close_review).pack(side="right")
-        ttk.Button(bottom, text="Save list…", command=self.save_candidates).pack(side="right", padx=(0, 8))
+        overlap = self.summary["settings"].get("method") == "overlap"
+        ttk.Button(bottom, text="Save list for CV-Waste-Web…" if overlap else "Save list…",
+                   command=self.save_candidates).pack(side="right", padx=(0, 8))
         self.review_apply_btn = ttk.Button(bottom, text="Apply to ticked images", command=self.apply)
         self.review_apply_btn.pack(side="right", padx=(0, 8))
         self._update_selection_text()
@@ -531,6 +533,8 @@ class DatasetSanitisePanel(ttk.Frame):
     def save_candidates(self):
         if not self.summary or not self.plan_path:
             return
+        if self.summary.get("settings", {}).get("method") == "overlap":
+            return self.save_overlap_review()
         target = filedialog.asksaveasfilename(parent=self._dialog_parent(), title="Save sanitisation candidate list",
             defaultextension=".csv", initialfile="sanitise_candidates.csv",
             filetypes=[("CSV list", "*.csv")])
@@ -550,6 +554,20 @@ class DatasetSanitisePanel(ttk.Frame):
             self._write("Candidate list saved: " + target)
         except OSError as exc:
             messagebox.showerror("Cannot save preview", str(exc), parent=self._dialog_parent())
+
+    def save_overlap_review(self):
+        """Save the overlap findings as JSON (for CV-Waste-Web) plus a CSV with the same rows."""
+        target = filedialog.asksaveasfilename(parent=self._dialog_parent(),
+            title="Save overlap review list for CV-Waste-Web", defaultextension=".json",
+            initialfile="overlap_review.json", filetypes=[("Overlap review list", "*.json")])
+        if not target:
+            return
+        try:
+            json_path, csv_path = write_overlap_review(self.summary, target)
+            self._write(f"Overlap review list saved: {json_path} (and {csv_path.name}). "
+                        "Open the dataset folder in CV-Waste-Web, then use Load overlap list.")
+        except OSError as exc:
+            messagebox.showerror("Cannot save overlap list", str(exc), parent=self._dialog_parent())
 
     def apply(self):
         if self.busy or self.plan_path is None or not self.summary:
@@ -663,3 +681,49 @@ class DatasetSanitisePanel(ttk.Frame):
             self.summary = None
             self.preview_settings = None
         self.on_log(self.status.get())
+
+
+OVERLAP_REVIEW_FORMAT = "cv-waste-overlap-review-v1"
+OVERLAP_CSV_FIELDS = ("image", "label", "kind", "iou", "line_a", "class_a", "name_a", "box_a",
+                      "line_b", "class_b", "name_b", "box_b")
+
+
+def overlap_review(summary):
+    """The overlap scan as a review list: one entry per image, each finding with both boxes."""
+    settings = summary.get("settings", {})
+    names = summary.get("class_names") or {}
+    name = lambda c: names.get(str(c), str(c))
+    images = []
+    for record in summary.get("remove", []):
+        findings = []
+        for hit in record.get("overlaps", []):
+            findings.append({"kind": hit["kind"], "iou": hit["iou"],
+                "a": {"line": hit["line_a"], "class": hit["class_a"], "name": name(hit["class_a"]),
+                      "box": hit.get("box_a")},
+                "b": {"line": hit["line_b"], "class": hit["class_b"], "name": name(hit["class_b"]),
+                      "box": hit.get("box_b")}})
+        images.append({"image": record["image"].replace("\\", "/"),
+                       "label": (record.get("label") or "").replace("\\", "/"), "findings": findings})
+    return {"format": OVERLAP_REVIEW_FORMAT, "dataset": str(settings.get("source", "")),
+            "iou": settings.get("iou"), "same_iou": settings.get("same_iou"),
+            "box_format": "normalised x1 y1 x2 y2", "class_names": names,
+            "created": datetime.now().isoformat(timespec="seconds"), "images": images}
+
+
+def write_overlap_review(summary, target):
+    """Write <target>.json and a sibling .csv; return both paths."""
+    data = overlap_review(summary)
+    json_path = Path(target).with_suffix(".json")
+    csv_path = json_path.with_suffix(".csv")
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as out:
+        writer = csv.writer(out)
+        writer.writerow(OVERLAP_CSV_FIELDS)
+        for entry in data["images"]:
+            for f in entry["findings"]:
+                box = lambda b: "" if b is None else " ".join(f"{v:.6f}" for v in b)
+                writer.writerow([entry["image"], entry["label"], f["kind"], f["iou"],
+                                 f["a"]["line"], f["a"]["class"], f["a"]["name"], box(f["a"]["box"]),
+                                 f["b"]["line"], f["b"]["class"], f["b"]["name"], box(f["b"]["box"])])
+    return json_path, csv_path

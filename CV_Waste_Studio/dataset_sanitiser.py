@@ -269,13 +269,16 @@ def _scan_overlaps(values, source, pairs, plan_path):
         if i % 1000 == 0 or i == len(pairs):
             print(f"SCAN_PROGRESS {i}/{len(pairs)}", flush=True)
     print(f"Overlapping box pairs: {pairs_found} in {len(removed)} images", flush=True)
-    return _write_plan(values, pairs, removed, all_images, missing, plan_path)
+    return _write_plan(values, pairs, removed, all_images, missing, plan_path,
+                       class_names={str(k): str(v) for k, v in names.items()})
 
 
-def _write_plan(values, pairs, removed, all_images, missing, plan_path):
+def _write_plan(values, pairs, removed, all_images, missing, plan_path, class_names=None):
     manifest = {"format": PLAN_FORMAT, "settings": values, "total": len(pairs),
                 "remove": removed, "all_images": all_images, "missing_labels": missing,
                 "scanned_at": datetime.now(timezone.utc).isoformat()}
+    if class_names is not None:
+        manifest["class_names"] = class_names
     plan_path = Path(plan_path).expanduser().resolve()
     plan_path.parent.mkdir(parents=True, exist_ok=True)
     temp = plan_path.with_name(plan_path.name + ".tmp")
