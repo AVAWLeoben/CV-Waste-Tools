@@ -12,7 +12,7 @@ from augmentation_options import FIELDS, validate_augmentation
 
 # Keep this allowlist explicit: args.yaml also contains inference, export, run
 # routing and internal keys that should not be replayed in a new training run.
-UI_KEYS = frozenset({'epochs', 'time', 'batch', 'imgsz', 'workers', 'cache', 'cls', 'device'})
+UI_KEYS = frozenset({'epochs', 'time', 'batch', 'imgsz', 'workers', 'cache', 'cls', 'device', 'patience'})
 ADVANCED_FLOATS = frozenset({
     'lr0', 'lrf', 'momentum', 'weight_decay', 'warmup_epochs',
     'warmup_momentum', 'warmup_bias_lr', 'box', 'dfl', 'pose', 'kobj',
@@ -75,7 +75,22 @@ def validate_training_overrides(overrides):
     return normalized
 
 
+def validate_patience(value):
+    """Native early stopping accepts whole, non-negative epochs; zero disables it."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError('Early stopping patience must be a non-negative integer (0 disables it).')
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise ValueError('Early stopping patience must be a non-negative integer (0 disables it).') from exc
+    if number < 0:
+        raise ValueError('Early stopping patience must be a non-negative integer (0 disables it).')
+    return number
+
+
 def _normalise_gui_value(key, value):
+    if key == 'patience':
+        return validate_patience(value)
     if key == 'cache':
         if value in (None, False):
             return 'off'

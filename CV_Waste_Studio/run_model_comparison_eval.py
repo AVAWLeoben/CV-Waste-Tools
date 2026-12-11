@@ -12,11 +12,11 @@ import traceback
 def evaluate(config):
     # Scope the existing studio's OpenMP workaround to this inference worker.
     os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-    from ultralytics import YOLO
+    from model_architecture import load_model
     import torch
     model = None
     try:
-        model = YOLO(config["weights"])
+        model = load_model(config["weights"], config.get("architecture"))
         device = config.get("device", "auto")
         if device in ("gpu", "auto"):
             device = 0 if torch.cuda.is_available() else "cpu"

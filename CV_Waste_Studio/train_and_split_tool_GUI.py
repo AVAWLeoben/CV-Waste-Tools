@@ -29,6 +29,11 @@ def _build_model_filename(version, size):
     version_key = str(version).lower().strip()
     size_key = str(size).lower().strip()
 
+    if version_key in ("rt-detr", "rtdetr"):
+        if size_key not in ("l", "x"):
+            raise ValueError("RT-DETR model size must be l or x.")
+        return f"rtdetr-{size_key}.pt"
+
     if size_key not in ("n", "s", "m", "l", "x"):
         raise ValueError(f"Invalid YOLO model size: {size!r}")
 
@@ -59,7 +64,7 @@ def _normalize_device_choice(device):
 
 
 from augmentation_options import validate_augmentation, edit_augmentation
-from training_yaml_import import parse_training_yaml, validate_training_overrides
+from training_yaml_import import parse_training_yaml, validate_training_overrides, validate_patience
 
 
 def _validate_cls_weight(value):
@@ -712,7 +717,12 @@ def _show_autosplit_configuration(dataset_paths, weights, ignore_empty_images,
     ttk.Button(controls, text="Cancel", command=root.destroy).pack(
         side="left", padx=(0, 10))
     ttk.Button(controls, text="Create Combined Split Lists", command=confirm).pack(side="left")
-    root.protocol("WM_DELETE_WINDOW", root.destroy)
+    def close_standalone():
+        if replace_panel.busy:
+            messagebox.showwarning("Label operation running", "Wait for class replacement to finish.", parent=root)
+        else:
+            root.destroy()
+    root.protocol("WM_DELETE_WINDOW", close_standalone)
     root.mainloop()
     return result or None
 
@@ -1142,7 +1152,7 @@ def _save_disk_cache_manifest(manifest, candidates):
 
 
 # --- ALL-IN-ONE MULTI-DATASET SPLIT + TRAIN (NO IMAGE/LABEL COPYING) ---
-def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_options=None):
+def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_options=None, replace_classes_options=None):
     """Build the original split/train form in a standalone window or embedded page.
 
     An embedded form calls on_submit(validated_settings), without destroying
@@ -1251,6 +1261,12 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     sanitise_panel = DatasetSanitisePanel(sanitise_page, **(sanitise_options or {}))
     sanitise_panel.pack(fill="both", expand=True)
     main.sanitise_panel = sanitise_panel
+    replace_page = ttk.Frame(notebook)
+    notebook.add(replace_page, text="5. Replace Classes")
+    from class_replacement_ui import ReplaceClassesPanel
+    replace_panel = ReplaceClassesPanel(replace_page, **(replace_classes_options or {}))
+    replace_panel.pack(fill="both", expand=True)
+    main.replace_classes_panel = replace_panel
     split_page.columnconfigure(0, weight=1)
     split_page.rowconfigure(0, weight=1)
     split_canvas = tk.Canvas(split_page, highlightthickness=0, bd=0, background="#FFFFFF")
@@ -1465,22 +1481,39 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     version = tk.StringVar(value="11")
     size = tk.StringVar(value="l")
-    field("YOLO version", 1)
-    ttk.Combobox(train_tab, textvariable=version, values=("8", "11", "26"),
-                 width=16, state="readonly").grid(row=1, column=1, sticky="w", pady=8)
+    from model_architecture import RTDETR, YOLO, identify_architecture, choose_architecture
+    model_type = tk.StringVar(value=YOLO)
+    model_row = ttk.Frame(train_tab)
+    model_row.grid(row=1, column=1, sticky="w", pady=8)
+    field("Model type / version", 1)
+    ttk.Combobox(model_row, textvariable=model_type, values=(YOLO, RTDETR),
+                 width=12, state="readonly").pack(side="left", padx=(0, 8))
+    version_picker = ttk.Combobox(model_row, textvariable=version, values=("8", "11", "26"), width=7, state="readonly")
+    version_picker.pack(side="left")
     field("Model size", 2)
-    ttk.Combobox(train_tab, textvariable=size, values=("n", "s", "m", "l", "x"),
-                 width=16, state="readonly").grid(row=2, column=1, sticky="w", pady=8)
+    size_picker = ttk.Combobox(train_tab, textvariable=size, values=("n", "s", "m", "l", "x"), width=16, state="readonly")
+    size_picker.grid(row=2, column=1, sticky="w", pady=8)
+    def adapt_model_type(*_):
+        is_rt = model_type.get() == RTDETR
+        version_picker.configure(state="disabled" if is_rt else "readonly")
+        size_picker.configure(values=("l", "x") if is_rt else ("n", "s", "m", "l", "x"))
+        if is_rt and size.get() not in ("l", "x"):
+            size.set("l")
+        cls_entry.configure(state="disabled" if is_rt else "normal")
+    def selected_version():
+        return "rtdetr" if model_type.get() == RTDETR else version.get()
     field("Pretrained weights (.pt)", 3)
     custom_weights = tk.StringVar()
     ttk.Entry(train_tab, textvariable=custom_weights).grid(row=3, column=1,
                                                             sticky="ew", pady=8)
 
     def choose_weights():
-        path = filedialog.askopenfilename(parent=root, title="Select existing YOLO weights",
-                                          filetypes=[("PyTorch YOLO weights", "*.pt")])
+        path = filedialog.askopenfilename(parent=root, title="Select existing Ultralytics weights",
+                                          filetypes=[("PyTorch Ultralytics weights", "*.pt")])
         if path:
             custom_weights.set(path)
+            found = identify_architecture(path)
+            if found: model_type.set(found)
 
     ttk.Button(train_tab, text="Browse...", command=choose_weights).grid(row=3, column=2,
                                                                            padx=(12, 0))
@@ -1498,41 +1531,52 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Entry(durations, textvariable=duration, width=12).pack(side="left")
     duration_picker.bind("<<ComboboxSelected>>", lambda _event: duration.set(
         "100" if duration_mode.get() == "Epochs" else "1"))
-    field("Batch size", 6)
+    field("Early stopping (patience)", 6)
+    patience = tk.StringVar(value="100")
+    ttk.Entry(train_tab, textvariable=patience, width=15).grid(row=6, column=1, sticky="w")
+    ttk.Label(train_tab, text="Epochs without validation fitness improvement. 0 = disabled.",
+              foreground="#555555", wraplength=260).grid(row=6, column=2, sticky="w", padx=(8, 0))
+    field("Batch size", 7)
     batch = tk.StringVar(value="4")
-    ttk.Entry(train_tab, textvariable=batch, width=15).grid(row=6, column=1, sticky="w")
-    field("Image size (imgsz)", 7)
+    ttk.Entry(train_tab, textvariable=batch, width=15).grid(row=7, column=1, sticky="w")
+    field("Image size (imgsz)", 8)
     imgsz = tk.StringVar(value="640")
-    ttk.Entry(train_tab, textvariable=imgsz, width=15).grid(row=7, column=1, sticky="w")
-    field("Cache", 8)
+    ttk.Entry(train_tab, textvariable=imgsz, width=15).grid(row=8, column=1, sticky="w")
+    field("Cache", 9)
     cache = tk.StringVar(value="disk")
     ttk.Combobox(train_tab, textvariable=cache, values=("off", "ram", "disk"),
-                 width=15, state="readonly").grid(row=8, column=1, sticky="w", pady=8)
+                 width=15, state="readonly").grid(row=9, column=1, sticky="w", pady=8)
     ttk.Label(train_tab, text="disk = builds .npy files next to the images on the first epoch, "
               "then much faster. ram = fastest but needs lots of memory. "
               "Recommended for large images.", wraplength=600,
-              foreground="#555555").grid(row=9, column=1, columnspan=2, sticky="w")
-    field("Workers", 10)
+              foreground="#555555").grid(row=10, column=1, columnspan=2, sticky="w")
+    field("Workers", 11)
     workers = tk.StringVar(value="8")
-    ttk.Entry(train_tab, textvariable=workers, width=15).grid(row=10, column=1, sticky="w")
+    ttk.Entry(train_tab, textvariable=workers, width=15).grid(row=11, column=1, sticky="w")
     ttk.Label(train_tab, text="Dataloader worker processes. 0 = main process only (slowest).",
               wraplength=260, foreground="#555555").grid(
-        row=10, column=2, sticky="w", padx=(8, 0))
-    field("CLS loss weight", 11)
+        row=11, column=2, sticky="w", padx=(8, 0))
+    field("CLS loss weight", 12)
     cls_weight = tk.StringVar(value="0.5")
-    ttk.Entry(train_tab, textvariable=cls_weight, width=15).grid(row=11, column=1, sticky="w")
+    cls_entry = ttk.Entry(train_tab, textvariable=cls_weight, width=15)
+    cls_entry.grid(row=12, column=1, sticky="w")
+    model_type.trace_add("write", adapt_model_type)
+    def adapt_custom_weights(*_):
+        found = identify_architecture(custom_weights.get())
+        if found: model_type.set(found)
+    custom_weights.trace_add("write", adapt_custom_weights)
     ttk.Label(train_tab, text="Default 0.5; higher values prioritize classification loss.",
               foreground="#555555", wraplength=260).grid(
-        row=11, column=2, sticky="w", padx=(8, 0))
-    field("Training device", 12)
+        row=12, column=2, sticky="w", padx=(8, 0))
+    field("Training device", 13)
     choices = {"auto": "Auto (prefer GPU)", "cpu": "CPU", "gpu": "GPU 0 (CUDA)"}
     device = tk.StringVar(value=choices["auto"])
     ttk.Combobox(train_tab, textvariable=device, values=tuple(choices.values()),
-                 width=25, state="readonly").grid(row=12, column=1, sticky="w", pady=8)
+                 width=25, state="readonly").grid(row=13, column=1, sticky="w", pady=8)
     cuda_install = tk.BooleanVar(value=False)
     cuda_checkbox = ttk.Checkbutton(train_tab, variable=cuda_install,
                                     text="Install CUDA PyTorch if needed (NVIDIA, opt-in)")
-    cuda_checkbox.grid(row=13, column=0, columnspan=3, sticky="w", pady=(0, 10))
+    cuda_checkbox.grid(row=14, column=0, columnspan=3, sticky="w", pady=(0, 10))
 
     def toggle_cuda(*_args):
         if device.get() == choices["gpu"]:
@@ -1543,8 +1587,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     device.trace_add("write", toggle_cuda)
     toggle_cuda()
-    field("Training results folder", 14)
-    ttk.Entry(train_tab, textvariable=results_folder).grid(row=14, column=1,
+    field("Training results folder", 15)
+    ttk.Entry(train_tab, textvariable=results_folder).grid(row=15, column=1,
                                                             sticky="ew", pady=8)
 
     def browse_results():
@@ -1555,27 +1599,27 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             results_custom = True
             results_folder.set(path)
 
-    ttk.Button(train_tab, text="Browse...", command=browse_results).grid(row=14, column=2,
+    ttk.Button(train_tab, text="Browse...", command=browse_results).grid(row=15, column=2,
                                                                            padx=(12, 0))
-    field("Run name", 15)
+    field("Run name", 16)
     run_name = tk.StringVar(value="train")
-    ttk.Entry(train_tab, textvariable=run_name).grid(row=15, column=1, sticky="ew")
+    ttk.Entry(train_tab, textvariable=run_name).grid(row=16, column=1, sticky="ew")
     compact_progress = tk.BooleanVar(value=True)
     ttk.Checkbutton(train_tab, variable=compact_progress,
                     text="Compact console log (live progress and graphs still update)").grid(
-        row=16, column=0, columnspan=3, sticky="w", pady=(12, 6))
+        row=17, column=0, columnspan=3, sticky="w", pady=(12, 6))
     ttk.Label(train_tab, text="Training creates model checkpoints and metrics in the results folder.",
-              foreground="#555555").grid(row=17, column=0, columnspan=3,
+              foreground="#555555").grid(row=18, column=0, columnspan=3,
                                            sticky="w", pady=(6, 0))
 
     cleanup_disk_cache = tk.BooleanVar(value=True)
     cleanup_box = ttk.Checkbutton(
         train_tab, variable=cleanup_disk_cache,
         text="Delete newly created disk .npy caches after training (also on error)")
-    cleanup_box.grid(row=18, column=0, columnspan=3, sticky="w", pady=(12, 5))
+    cleanup_box.grid(row=19, column=0, columnspan=3, sticky="w", pady=(12, 5))
     ttk.Label(train_tab, text="Existing .npy caches are preserved; images and labels are untouched.",
               foreground="#555555", wraplength=620).grid(
-        row=19, column=1, columnspan=2, sticky="w")
+        row=20, column=1, columnspan=2, sticky="w")
 
     def update_cache_cleanup(*_args):
         cleanup_box.state(["!disabled"] if cache.get() == "disk" else ["disabled"])
@@ -1590,9 +1634,9 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
         augmentation.update(values)
         augmentation_summary.set(f"{len(values)} custom settings" if values else "Library defaults")
     ttk.Button(train_tab, text="Augmentation…", command=lambda: edit_augmentation(
-        root, augmentation, apply_augmentation)).grid(row=20, column=0, sticky="w", pady=(12, 6))
+        root, augmentation, apply_augmentation)).grid(row=21, column=0, sticky="w", pady=(12, 6))
     ttk.Label(train_tab, textvariable=augmentation_summary).grid(
-        row=20, column=1, columnspan=2, sticky="w", padx=(8, 0))
+        row=21, column=1, columnspan=2, sticky="w", padx=(8, 0))
 
     def _training_yaml_preview(info):
         """Inspect the exact imported settings before altering the form."""
@@ -1634,7 +1678,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             elif "epochs" in ui:
                 duration_mode.set("Epochs")
                 duration.set(str(ui["epochs"]))
-            for key, var in (("batch", batch), ("imgsz", imgsz),
+            for key, var in (("patience", patience), ("batch", batch), ("imgsz", imgsz),
                              ("workers", workers), ("cache", cache),
                              ("cls", cls_weight)):
                 if key in ui:
@@ -1731,7 +1775,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     annotate_field(4, "Pretrained model")
     anno_pretrained = tk.StringVar(value="yolo11l.pt")
     model_options = tuple(_build_model_filename(v, z)
-                          for v in ("8", "11", "26") for z in ("n", "s", "m", "l", "x"))
+                          for v in ("8", "11", "26") for z in ("n", "s", "m", "l", "x")) + ("rtdetr-l.pt", "rtdetr-x.pt")
     anno_pretrained_widget = ttk.Combobox(annotate_tab, textvariable=anno_pretrained,
                                           values=model_options, state="readonly", width=23)
     anno_pretrained_widget.grid(row=4, column=1, sticky="w", pady=7)
@@ -1740,8 +1784,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     anno_weights_widget = ttk.Entry(annotate_tab, textvariable=anno_weights)
     anno_weights_widget.grid(row=5, column=1, sticky="ew", pady=7)
     def browse_anno_model():
-        chosen = filedialog.askopenfilename(parent=root, title="Choose trained YOLO weights",
-                                             filetypes=[("YOLO weights", "*.pt")])
+        chosen = filedialog.askopenfilename(parent=root, title="Choose trained Ultralytics weights",
+                                             filetypes=[("Ultralytics weights", "*.pt")])
         if chosen:
             anno_weights.set(chosen)
     anno_browse_widget = ttk.Button(annotate_tab, text="Browse…", command=browse_anno_model)
@@ -1760,7 +1804,13 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Entry(annotate_tab, textvariable=anno_conf, width=16).grid(row=6, column=1, sticky="w")
     annotate_field(7, "NMS IoU (iou)")
     anno_iou = tk.StringVar(value="0.70")
-    ttk.Entry(annotate_tab, textvariable=anno_iou, width=16).grid(row=7, column=1, sticky="w")
+    anno_iou_entry = ttk.Entry(annotate_tab, textvariable=anno_iou, width=16)
+    anno_iou_entry.grid(row=7, column=1, sticky="w")
+    def adapt_anno_model(*_):
+        source = anno_weights.get() if anno_model_source.get() == "Trained .pt file" else anno_pretrained.get()
+        anno_iou_entry.configure(state="disabled" if identify_architecture(source) == RTDETR else "normal")
+    for var in (anno_model_source, anno_weights, anno_pretrained):
+        var.trace_add("write", adapt_anno_model)
     annotate_field(8, "Maximum detections (max_det)")
     anno_max_det = tk.StringVar(value="300")
     ttk.Entry(annotate_tab, textvariable=anno_max_det, width=16).grid(row=8, column=1, sticky="w")
@@ -1796,6 +1846,9 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     chosen_settings = {}
 
     def submit():
+        if notebook.select() == str(replace_page):
+            replace_panel.start_scan()
+            return
         if notebook.select() == str(sanitise_page):
             sanitise_panel.start_scan()
             return
@@ -1814,6 +1867,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
             }
             try:
                 _settings(**annotation)
+                annotation["architecture"] = choose_architecture(annotation["model"], root)
             except (ValueError, OSError) as exc:
                 messagebox.showerror("Invalid pre-annotation settings", str(exc), parent=root)
                 return
@@ -1869,13 +1923,15 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 if model_weights and not Path(model_weights).expanduser().is_file():
                     raise ValueError(f"Weights file not found: {model_weights}")
                 if not model_weights:
-                    _build_model_filename(version.get(), size.get())
+                    _build_model_filename(selected_version(), size.get())
+                architecture = choose_architecture(model_weights, root) if model_weights else model_type.get()
+                n_patience = validate_patience(patience.get())
                 n_batch = int(batch.get())
                 n_imgsz = int(imgsz.get())
                 n_workers = int(workers.get())
                 if n_workers < 0:
                     raise ValueError("Workers must be a non-negative integer.")
-                selected_cls_weight = _validate_cls_weight(cls_weight.get())
+                selected_cls_weight = 0.5 if architecture == RTDETR else _validate_cls_weight(cls_weight.get())
                 if n_batch <= 0 or n_imgsz <= 0:
                     raise ValueError("Batch and image size must be positive integers.")
                 duration_text = duration.get().strip().replace(",", ".")
@@ -1894,9 +1950,9 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     results = default_project
                 project_path = results or default_project
                 values.update({
-                    "version": version.get(), "size": size.get(),
+                    "version": selected_version(), "size": size.get(), "architecture": architecture,
                     "model_path": model_weights or None, "epochs": epochs,
-                    "time": hours, "batch": n_batch, "imgsz": n_imgsz,
+                    "time": hours, "patience": n_patience, "batch": n_batch, "imgsz": n_imgsz,
                     "cache": cache.get(), "workers": n_workers,
                     "cleanup_disk_cache": cleanup_disk_cache.get(),
                     "cls_weight": selected_cls_weight,
@@ -1937,19 +1993,21 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
         notebook.tab(split_page, state="disabled" if is_existing else "normal")
         if is_existing:
             existing_frame.pack(fill="x", pady=(0, 8), after=mode_bar)
-            if notebook.select() not in (str(preannotate_page), str(sanitise_page)):
+            if notebook.select() not in (str(preannotate_page), str(sanitise_page), str(replace_page)):
                 notebook.select(train_page)
         else:
             existing_frame.pack_forget()
             if not results_custom and sources:
                 fill_defaults()
-            if notebook.select() not in (str(preannotate_page), str(sanitise_page)) and (
+            if notebook.select() not in (str(preannotate_page), str(sanitise_page), str(replace_page)) and (
                     not is_training or notebook.select() == str(train_page)):
                 notebook.select(split_page)
         update_action_button()
 
     def update_action_button(_event=None):
-        if notebook.select() == str(sanitise_page):
+        if notebook.select() == str(replace_page):
+            launch_button.configure(text="Scan labels")
+        elif notebook.select() == str(sanitise_page):
             launch_button.configure(text="Scan dataset / preview")
         elif notebook.select() == str(preannotate_page):
             launch_button.configure(text="Start pre-annotation")
@@ -2069,7 +2127,7 @@ def autosplit_and_train_model(
     project=None, run_name="train", compact_progress=True, cls_weight=0.5,
     existing_data_yaml=None, cache="disk", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
-    training_overrides=None,
+    training_overrides=None, architecture=None, patience=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2101,6 +2159,8 @@ def autosplit_and_train_model(
     augmentation = validate_augmentation(augmentation)
     training_overrides = validate_training_overrides(training_overrides)
     if train_after_split:
+        if patience is not None:
+            patience = validate_patience(patience)
         batch = int(batch)
         imgsz = int(imgsz)
         if batch <= 0 or imgsz <= 0:
@@ -2125,9 +2185,9 @@ def autosplit_and_train_model(
             if epochs <= 0:
                 raise ValueError("Epochs must be positive.")
         model_file = (str(Path(model_path).expanduser().resolve()) if model_path else
-                      _build_model_filename(version, size))
+                      _build_model_filename("rtdetr" if str(architecture).lower().replace("-", "") == "rtdetr" else version, size))
         if model_path and not Path(model_file).is_file():
-            raise FileNotFoundError(f"YOLO weights not found: {model_file}")
+            raise FileNotFoundError(f"Ultralytics weights not found: {model_file}")
 
     import yaml
     if existing_mode:
@@ -2183,7 +2243,8 @@ def autosplit_and_train_model(
     device = _normalize_device_choice(device)
     _ensure_gpu_pytorch(device, auto_install_cuda)
     _load_dependency("ultralytics", "ultralytics")
-    from ultralytics import YOLO
+    from model_architecture import load_model, identify_architecture, normalize_architecture, training_arguments
+    architecture = normalize_architecture(architecture) or identify_architecture(model_file)
     import torch
     selected_device = _select_training_device(device, torch)
 
@@ -2199,6 +2260,11 @@ def autosplit_and_train_model(
     }
     kwargs.update(augmentation)
     kwargs.update(training_overrides)
+    # Explicit GUI setting wins; legacy jobs may still supply an advanced override.
+    if patience is not None:
+        kwargs["patience"] = patience
+    if "patience" in kwargs:
+        print(f"Early stopping patience: {kwargs['patience']} epochs (0 = disabled)", flush=True)
     if augmentation:
         print(f"Augmentation overrides: {augmentation}")
     if training_overrides:
@@ -2211,8 +2277,10 @@ def autosplit_and_train_model(
         print(f"Training {model_file} on existing train/val split (no resplitting)")
     else:
         print(f"Training {model_file} on {sum(split_result['counts'].values())} images")
+    print(f"Architecture: {architecture or 'auto'}", flush=True)
+    loss_label = "native RT-DETR losses" if architecture == "RT-DETR" else f"cls: {cls_weight:g}"
     print(f"Data: {yaml_file} | device: {selected_device} | image size: {imgsz} "
-          f"| cache: {cache} | workers: {workers} | cls: {cls_weight:g} "
+          f"| cache: {cache} | workers: {workers} | {loss_label} "
           f"| delete new disk cache: {cleanup_disk_cache and cache == 'disk'}")
     new_cache_files = set()
     manifest = cache_cleanup_manifest if cache == "disk" and cleanup_disk_cache else None
@@ -2225,7 +2293,10 @@ def autosplit_and_train_model(
         if manifest is not None:
             _save_disk_cache_manifest(manifest, new_cache_files)
     try:
-        training_model = YOLO(model_file)
+        training_model = load_model(model_file, architecture)
+        if type(getattr(training_model, "model", None)).__name__ == "RTDETRDetectionModel":
+            architecture = "RT-DETR"
+        kwargs = training_arguments(kwargs, architecture)
         trained = _train_with_compact_progress(training_model, kwargs, compact_progress)
         run_dir = getattr(getattr(training_model, "trainer", None), "save_dir", None)
         if run_dir is not None:

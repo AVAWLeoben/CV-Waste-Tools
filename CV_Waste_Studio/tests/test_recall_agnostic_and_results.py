@@ -119,6 +119,7 @@ class RecallResultsGUI(unittest.TestCase):
             open_mock.assert_called_once_with(str(folder))
         # Launching a new evaluation must disable the previous result link.
         with patch.object(gui, '_settings', return_value={'model': 'dummy'}), \
+             patch('model_architecture.choose_architecture', return_value='YOLO'), \
              patch.object(recall, 'evaluate', return_value=None):
             gui._start(False)
             self.assertIsNone(gui.last_results_dir)

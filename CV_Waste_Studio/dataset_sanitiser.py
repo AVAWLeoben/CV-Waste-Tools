@@ -61,7 +61,7 @@ def validate_settings(settings):
     source = _root(settings.get("source", ""))
     method = settings.get("method", "labels")
     if method not in ("labels", "model"):
-        raise ValueError("Choose either existing label files or YOLO model inference.")
+        raise ValueError("Choose either existing label files or Ultralytics model inference.")
     action = settings.get("action", "copy")
     if action not in ("copy", "inplace"):
         raise ValueError("Choose a cleaned copy or in-place removal.")
@@ -71,7 +71,7 @@ def validate_settings(settings):
     if method == "model":
         model = Path(str(settings.get("model", ""))).expanduser().resolve()
         if not model.is_file() or model.suffix.lower() not in {".pt", ".engine", ".onnx"}:
-            raise ValueError("Choose an existing YOLO .pt, .engine or .onnx model.")
+            raise ValueError("Choose an existing Ultralytics .pt, .engine or .onnx model.")
         try:
             conf = float(settings.get("conf", 0.25))
             imgsz = int(settings.get("imgsz", 640))
@@ -84,6 +84,7 @@ def validate_settings(settings):
         if imgsz < 32 or batch < 1 or device not in {"auto", "cpu", "0"}:
             raise ValueError("Image size >=32, batch >=1, and device auto/CPU/GPU 0 are required.")
         values.update(model=str(model), conf=conf, imgsz=imgsz, batch=batch, device=device)
+        if settings.get("architecture"): values["architecture"] = settings["architecture"]
     return values
 
 
@@ -166,9 +167,9 @@ def scan_dataset(settings, plan_path):
     print(f"Scanning {len(pairs)} images in {source}", flush=True)
     if values["method"] == "model":
         os.environ["YOLO_AUTOINSTALL"] = "False"
-        from ultralytics import YOLO
-        print(f"Using YOLO model: {values['model']} | conf={values['conf']:g} | imgsz={values['imgsz']}", flush=True)
-        empties = _detect_empty(YOLO(values["model"]), [image for image, _ in pairs], values)
+        from model_architecture import load_model
+        print(f"Using Model: {values['model']} | conf={values['conf']:g} | imgsz={values['imgsz']}", flush=True)
+        empties = _detect_empty(load_model(values["model"], values.get("architecture")), [image for image, _ in pairs], values)
     else:
         empties = (bool(label and not label.read_text(encoding="utf-8", errors="replace").strip()) or
                    bool(label is None and values["include_missing"]) for _, label in pairs)

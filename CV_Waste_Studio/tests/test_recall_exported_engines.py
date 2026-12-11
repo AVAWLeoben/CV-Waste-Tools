@@ -225,6 +225,7 @@ class ExportedModelRecallGUI(unittest.TestCase):
 
     def test_engine_job_routes_outside_gui_process(self):
         with patch.object(self.gui, '_settings', return_value={'model': '/tmp/example.engine'}), \
+             patch('model_architecture.choose_architecture', return_value='YOLO'), \
              patch.object(recall, 'run_engine_evaluation', side_effect=lambda _s, emit, **kw: emit('cancelled', 'stop')) as run:
             self.gui._start(False)
             for _ in range(130):

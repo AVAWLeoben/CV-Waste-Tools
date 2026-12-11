@@ -83,10 +83,13 @@ def is_jetson_environment(platform_name, machine, gpu=None):
 def tensorrt_versions_match(python_version, host_version):
     if not python_version or not host_version:
         return None
-    def numbers(text):
-        return tuple(int(v) for v in re.findall(r'\d+', str(text))[:4])
-    a, b = numbers(python_version), numbers(host_version)
-    return a == b if a and b else None
+    # JetPack package versions may include a fourth build component that
+    # Python bindings omit. Compare the release, not the package build.
+    def release(text):
+        match = re.match(r'^\s*(?:\d+:)?(\d+)\.(\d+)\.(\d+)(?!\d)', str(text))
+        return tuple(map(int, match.groups())) if match else None
+    a, b = release(python_version), release(host_version)
+    return a == b if a is not None and b is not None else None
 
 
 
@@ -201,6 +204,12 @@ def probe_export_environment(platform_name=None, machine=None):
                               ' differs from Python TensorRT ' + str(report['tensorrt']) +
                               '; select the matching SenSoRTC environment.'}
             else:
+                if report['jetson']:
+                    logger = trt.Logger(trt.Logger.WARNING)
+                    builder = trt.Builder(logger)
+                    if builder is None:
+                        raise RuntimeError("TensorRT builder initialization returned no builder.")
+                    del builder
                 report["formats"]["engine"] = {"available": True, "argument": "engine", "reason": "Ready"}
         except Exception as exc:
             report["errors"]["tensorrt"] = f"{type(exc).__name__}: {exc}"
@@ -258,13 +267,13 @@ def validate_export_settings(data, capabilities=None):
         actual_format = fmt
     source = str(config.get("model", "")).strip()
     if not source or not source.lower().endswith(".pt"):
-        raise ValueError("Choose a trained YOLO .pt checkpoint or an official pretrained .pt name.")
+        raise ValueError("Choose a trained Ultralytics .pt checkpoint or an official pretrained .pt name.")
     p = Path(source).expanduser()
     if p.is_absolute() or len(p.parts) > 1:
         if not p.is_file():
             raise ValueError(f"Model checkpoint does not exist: {source}")
         source = str(p.resolve())
-    elif not p.is_file() and not re.fullmatch(r"(?:yolov(?:8|10)|yolo(?:11|12|26))[nsmlx]\.pt", source, re.I):
+    elif not p.is_file() and not re.fullmatch(r"(?:(?:yolov(?:8|10)|yolo(?:11|12|26))[nsmlx]|rtdetr-[lx])\.pt", source, re.I):
         raise ValueError(f"Model checkpoint does not exist: {source}")
     imgsz = parse_image_size(config.get("imgsz", 640))
     batch = _positive_int(config.get("batch", 1), "Batch size")
@@ -312,12 +321,15 @@ def validate_export_settings(data, capabilities=None):
     if output:
         output = str(Path(output).expanduser().resolve())
     model_name = normalize_export_model_name(config.get("model_name", ""), fmt)
+    from model_architecture import identify_architecture, normalize_architecture, RTDETR
+    architecture = normalize_architecture(config.get("architecture")) or identify_architecture(source)
     return {
+        **({"architecture": architecture} if architecture else {}),
         "model": source, "format": fmt, "ultralytics_format": actual_format,
         "imgsz": imgsz, "batch": batch, "precision": precision,
         "dynamic": bool(config.get("dynamic", False)),
         "simplify": bool(config.get("simplify", True)),
-        "nms": bool(config.get("nms", False)), "device": device,
+        "nms": bool(config.get("nms", False)) and architecture != RTDETR, "device": device,
         "data": config.get("data", ""), "fraction": fraction,
         "workspace": workspace, "opset": opset,
         "output": output, "backend": backend,
@@ -358,8 +370,8 @@ def run_export_job(config, model_factory=None):
     os.environ['YOLO_AUTOINSTALL'] = 'False'
     real_export = model_factory is None
     if model_factory is None:
-        from ultralytics import YOLO
-        model_factory = YOLO
+        from model_architecture import load_model
+        model_factory = lambda path: load_model(path, config.get("architecture"))
         # Never let an export implicitly install TensorRT after the user has
         # declined the GUI prompt. Recheck inside the actual worker process.
         capabilities = probe_export_environment()
@@ -430,7 +442,7 @@ def run_export_job(config, model_factory=None):
         verification = {'verified': None, 'status': 'not_applicable'}
         if cfg['format'] == 'engine':
             if real_export:
-                verification = validate_engine_with_selected_runtime(result_path, cfg['imgsz'])
+                verification = validate_engine_with_selected_runtime(result_path, cfg['imgsz'], **({'architecture': cfg['architecture']} if cfg.get('architecture') == 'RT-DETR' else {}))
             else:
                 verification = {'verified': None, 'status': 'mock_export_not_verified'}
         metadata = {"source_model": str(checkpoint.resolve()), "exported_model": str(result_path),
@@ -451,7 +463,7 @@ def run_export_job(config, model_factory=None):
             working_input.unlink()
 
 
-def validate_engine_with_selected_runtime(engine_path, imgsz, timeout=240):
+def validate_engine_with_selected_runtime(engine_path, imgsz, timeout=240, architecture=None):
     """Run a real synthetic inference in an isolated child of this interpreter.
 
     Child isolation prevents a broken/segfaulting TensorRT runtime from taking
@@ -461,7 +473,7 @@ def validate_engine_with_selected_runtime(engine_path, imgsz, timeout=240):
     script = Path(__file__).with_name('verify_tensorrt_engine.py')
     try:
         result = subprocess.run([sys.executable, '-u', str(script), str(engine_path),
-                                 '--imgsz', json.dumps(imgsz)],
+                                 '--imgsz', json.dumps(imgsz)] + (['--architecture', architecture] if architecture else []),
                                 cwd=str(script.parent), env=env, capture_output=True,
                                 text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:

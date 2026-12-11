@@ -175,8 +175,9 @@ def save_evaluation_report(summary: dict, output: str | Path | None = None) -> P
     else:
         draw.text((365, 665), "Confidence curve not available for this saved run", font=label, fill=muted)
     draw.line((70, 832, 1370, 832), fill="#dbe4ef", width=2)
+    nms_display = "not applicable (RT-DETR)" if summary.get("architecture") == "RT-DETR" else summary.get("nms_iou_threshold", "—")
     foot = (f"Matching IoU: {summary.get('iou_match_threshold', '—')}  |  "
-            f"NMS IoU: {summary.get('nms_iou_threshold', '—')}  |  "
+            f"NMS IoU: {nms_display}  |  "
             "Instance-level, one-to-one same-class matching; not mass-weighted purity")
     draw.text((71, 841), foot[:143], font=_font(16), fill=muted)
     destination.parent.mkdir(parents=True, exist_ok=True)

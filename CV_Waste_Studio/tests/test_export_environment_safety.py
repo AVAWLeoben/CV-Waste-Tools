@@ -49,6 +49,10 @@ class ExportEnvironmentSafetyTests(unittest.TestCase):
 
     def test_jetsontensor_rt_version_matching(self):
         self.assertTrue(tensorrt_versions_match('10.13.3.9', '10.13.3.9-1'))
+        self.assertTrue(tensorrt_versions_match('10.7.0', '10.7.0.23'))
+        self.assertTrue(tensorrt_versions_match('10.7.0.23', '10.7.0'))
+        self.assertFalse(tensorrt_versions_match('10.7.1', '10.7.0.23'))
+        self.assertIsNone(tensorrt_versions_match('unknown', '10.7.0.23'))
         self.assertFalse(tensorrt_versions_match('10.15.0.0', '10.13.3.9-1'))
         self.assertIsNone(tensorrt_versions_match(None, '10.13.3.9'))
         self.assertTrue(is_jetson_environment('linux','aarch64','NVIDIA Jetson Thor'))

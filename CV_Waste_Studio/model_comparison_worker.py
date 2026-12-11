@@ -21,6 +21,7 @@ import time
 import traceback
 
 from augmentation_options import validate_augmentation
+from training_yaml_import import validate_patience
 from train_and_split_tool_GUI import _build_model_filename, _normalize_device_choice, resolve_existing_dataset_yaml
 from training_log import parse_iteration_progress, parse_epoch_metrics, parse_training_run_dir
 
@@ -84,7 +85,7 @@ def validate_settings(settings):
             path = Path(model["model_path"]).expanduser().resolve()
             if not path.is_file() or path.suffix.lower() != ".pt":
                 raise ValueError(f"Weights file does not exist: {path}")
-            normalized.append({"model_path": str(path), "label": path.stem})
+            normalized.append({"model_path": str(path), "label": path.stem, **({"architecture": model["architecture"]} if model.get("architecture") else {})})
         else:
             version, size = str(model.get("version", "11")), str(model.get("size", "n"))
             weights = _build_model_filename(version, size)
@@ -96,6 +97,7 @@ def validate_settings(settings):
     batch = _positive_int(settings.get("batch", 4), "Training batch")
     imgsz = _positive_int(settings.get("imgsz", 640), "Image size")
     eval_batch = _positive_int(settings.get("eval_batch", 4), "Test batch")
+    patience = validate_patience(settings.get("patience", 100))
     epochs = settings.get("epochs", 100)
     duration = settings.get("time")
     if duration is not None:
@@ -117,7 +119,7 @@ def validate_settings(settings):
         "screening_mode": screening_mode,
         "output_dir": str(root), "cache": cache, "cleanup_disk_cache": bool(settings.get("cleanup_disk_cache", True)),
         "workers": workers, "batch": batch, "eval_batch": eval_batch,
-        "imgsz": imgsz, "epochs": epochs, "time": duration, "cls_weight": cls,
+        "imgsz": imgsz, "epochs": epochs, "time": duration, "patience": patience, "cls_weight": cls,
         "device": device, "auto_install_cuda": bool(settings.get("auto_install_cuda", False)),
         "augmentation": validate_augmentation(settings.get("augmentation")),
         "compact_progress": bool(settings.get("compact_progress", True)),
@@ -216,6 +218,7 @@ def _train_config(settings, model, project, name, batch):
         "dataset_paths": None, "train_after_split": True,
         "batch": batch, "imgsz": settings["imgsz"], "workers": settings["workers"],
         "epochs": settings["epochs"], "time": settings["time"],
+        "patience": settings.get("patience", 100),
         "cache": settings["cache"], "cleanup_disk_cache": settings["cleanup_disk_cache"],
         "cls_weight": settings["cls_weight"], "augmentation": settings["augmentation"],
         "device": settings["device"], "auto_install_cuda": settings["auto_install_cuda"],
@@ -223,6 +226,7 @@ def _train_config(settings, model, project, name, batch):
     }
     if model.get("model_path"):
         config["model_path"] = model["model_path"]
+        if model.get("architecture"): config["architecture"] = model["architecture"]
     else:
         config.update(version=model["version"], size=model["size"])
     return config
@@ -307,6 +311,8 @@ def run_comparison(raw):
                          "imgsz": settings["imgsz"], "batch": settings["eval_batch"],
                          "device": settings["device"], "workers": settings["workers"],
                          "project": str(run_root / target_split), "name": stem}
+        from model_architecture import identify_architecture
+        eval_settings["architecture"] = model.get("architecture") or identify_architecture(best) or ("RT-DETR" if str(model.get("version", "")).lower().replace("-", "") == "rtdetr" else None)
         eval_json = run_root / f"{stem}_eval_settings.json"
         log_path = run_root / f"{stem}_test.log"
         eval_result = run_root / f"{stem}_test_result.json"

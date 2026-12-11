@@ -110,7 +110,7 @@ class ModelComparisonPanel(tk.Frame):
         frame.pack(fill="both", expand=True)
         heading = ttk.Frame(frame)
         heading.pack(fill="x", pady=(0, 9))
-        ttk.Label(heading, text="Sequential YOLO comparison",
+        ttk.Label(heading, text="Sequential model comparison",
                   font=("Segoe UI", 14, "bold")).pack(side="left")
         ttk.Button(heading, text="Load previous comparison", command=self.load_previous).pack(
             side="right", padx=(8, 0))
@@ -154,12 +154,17 @@ class ModelComparisonPanel(tk.Frame):
         self.size = tk.StringVar(value="l")
         row = ttk.Frame(body)
         row.grid(row=4, column=0, columnspan=3, sticky="ew")
-        ttk.Label(row, text="YOLO version").pack(side="left")
-        ttk.Combobox(row, textvariable=self.version, values=("8", "10", "11", "12", "26"), state="readonly",
+        ttk.Label(row, text="Architecture").pack(side="left")
+        ttk.Combobox(row, textvariable=self.version, values=("8", "10", "11", "12", "26", "RT-DETR"), state="readonly",
                      width=7).pack(side="left", padx=(6, 16))
         ttk.Label(row, text="Size").pack(side="left")
-        ttk.Combobox(row, textvariable=self.size, values=("n", "s", "m", "l", "x"), state="readonly",
-                     width=6).pack(side="left", padx=(6, 12))
+        size_picker = ttk.Combobox(row, textvariable=self.size, values=("n", "s", "m", "l", "x"), state="readonly", width=6)
+        size_picker.pack(side="left", padx=(6, 12))
+        def adapt(*_):
+            sizes = ("l", "x") if self.version.get().lower().replace("-", "") == "rtdetr" else ("n", "s", "m", "l", "x")
+            size_picker.configure(values=sizes)
+            if self.size.get() not in sizes: self.size.set("l")
+        self.version.trace_add("write", adapt)
         ttk.Button(row, text="+ Add pretrained", command=self.add_pretrained).pack(side="left", padx=(0, 8))
         ttk.Button(row, text="+ Add .pt weights", command=self.add_weights).pack(side="left")
         tableframe = ttk.Frame(body)
@@ -186,6 +191,7 @@ class ModelComparisonPanel(tk.Frame):
             row=8, column=0, columnspan=3, sticky="w", pady=(0, 6))
         self.duration_type = tk.StringVar(value="Epochs")
         self.epochs = tk.StringVar(value="30")
+        self.patience = tk.StringVar(value="100")
         self.batch = tk.StringVar(value="4")
         self.imgsz = tk.StringVar(value="640")
         self.cache = tk.StringVar(value="disk")
@@ -203,42 +209,45 @@ class ModelComparisonPanel(tk.Frame):
                      state="readonly", width=10).pack(side="left")
         ttk.Entry(duration_frame, textvariable=self.epochs, width=12).pack(side="left", padx=8)
         ttk.Label(body, text="Training duration").grid(row=9, column=0, sticky="w", pady=4)
-        self._entry_row(body, 10, "Batch size", self.batch)
-        self._entry_row(body, 11, "Image size (imgsz)", self.imgsz)
-        ttk.Label(body, text="Cache").grid(row=12, column=0, sticky="w", pady=4)
+        self._entry_row(body, 10, "Early stopping (patience)", self.patience)
+        ttk.Label(body, text="Epochs without validation fitness improvement. 0 = disabled.",
+                  style="Muted.TLabel", wraplength=300).grid(row=10, column=2, sticky="w")
+        self._entry_row(body, 11, "Batch size", self.batch)
+        self._entry_row(body, 12, "Image size (imgsz)", self.imgsz)
+        ttk.Label(body, text="Cache").grid(row=13, column=0, sticky="w", pady=4)
         ttk.Combobox(body, textvariable=self.cache, values=("off", "disk", "ram"),
-                     state="readonly", width=15).grid(row=12, column=1, sticky="w", pady=4)
-        self._entry_row(body, 13, "Workers", self.workers)
-        self._entry_row(body, 14, "CLS loss weight", self.cls_weight)
-        self._entry_row(body, 15, "Evaluation batch (val/test)", self.eval_batch)
-        ttk.Label(body, text="Training device").grid(row=16, column=0, sticky="w", pady=4)
+                     state="readonly", width=15).grid(row=13, column=1, sticky="w", pady=4)
+        self._entry_row(body, 14, "Workers", self.workers)
+        self._entry_row(body, 15, "CLS loss weight", self.cls_weight)
+        self._entry_row(body, 16, "Evaluation batch (val/test)", self.eval_batch)
+        ttk.Label(body, text="Training device").grid(row=17, column=0, sticky="w", pady=4)
         ttk.Combobox(body, textvariable=self.device, values=("auto", "gpu", "cpu"),
-                     state="readonly", width=15).grid(row=16, column=1, sticky="w", pady=4)
+                     state="readonly", width=15).grid(row=17, column=1, sticky="w", pady=4)
         ttk.Checkbutton(body, variable=self.cleanup, text="Delete newly-created .npy disk cache files after each model").grid(
-            row=17, column=1, columnspan=2, sticky="w", pady=3)
-        ttk.Checkbutton(body, variable=self.retry_oom, text="Automatically retry CUDA OOM with smaller batch (max 2 retries)").grid(
             row=18, column=1, columnspan=2, sticky="w", pady=3)
+        ttk.Checkbutton(body, variable=self.retry_oom, text="Automatically retry CUDA OOM with smaller batch (max 2 retries)").grid(
+            row=19, column=1, columnspan=2, sticky="w", pady=3)
         ttk.Checkbutton(body, variable=self.auto_install_cuda,
                         text="Install CUDA PyTorch if needed (opt-in)").grid(
-            row=19, column=1, columnspan=2, sticky="w", pady=3)
+            row=20, column=1, columnspan=2, sticky="w", pady=3)
         ttk.Checkbutton(body, variable=self.compact_progress,
                         text="Compact training output (live progress remains visible)").grid(
-            row=20, column=1, columnspan=2, sticky="w", pady=3)
+            row=21, column=1, columnspan=2, sticky="w", pady=3)
         ttk.Label(body, text="Each model runs in a new Python process: dataloader workers and CUDA RAM are released between models.",
-                  style="Muted.TLabel").grid(row=21, column=1, columnspan=2, sticky="w", pady=(0, 8))
+                  style="Muted.TLabel").grid(row=22, column=1, columnspan=2, sticky="w", pady=(0, 8))
         aug = ttk.Frame(body)
-        aug.grid(row=22, column=1, sticky="w", pady=3)
+        aug.grid(row=23, column=1, sticky="w", pady=3)
         ttk.Button(aug, text="Augmentation options…", command=lambda: edit_augmentation(
             self, self.augmentation, self._set_augmentation)).pack(side="left")
         self.augmentation_label = ttk.Label(aug, text="Library defaults", style="Muted.TLabel")
         self.augmentation_label.pack(side="left", padx=10)
         self.output = tk.StringVar()
-        self._input_row(body, 23, "Comparison results folder", self.output,
+        self._input_row(body, 24, "Comparison results folder", self.output,
                         browse=lambda: self._pick_dir(self.output))
-        ttk.Separator(body).grid(row=24, column=0, columnspan=3, sticky="ew", pady=12)
+        ttk.Separator(body).grid(row=25, column=0, columnspan=3, sticky="ew", pady=12)
         self.start_button = ttk.Button(body, text="Train & compare queued models",
                                        command=self.start, style="Accent.TButton")
-        self.start_button.grid(row=25, column=2, sticky="e", pady=(0, 8))
+        self.start_button.grid(row=26, column=2, sticky="e", pady=(0, 8))
 
         self.monitor = ttk.Frame(frame)
         self.monitor_info = tk.StringVar(value="No comparison running")
@@ -357,7 +366,7 @@ class ModelComparisonPanel(tk.Frame):
         self._refresh_queue(select_last=True)
 
     def add_size_sweep(self):
-        self._append_unique_models((self.version.get(), size) for size in ("n", "s", "m", "l", "x"))
+        self._append_unique_models((self.version.get(), size) for size in (("l", "x") if self.version.get().lower().replace("-", "") == "rtdetr" else ("n", "s", "m", "l", "x")))
 
     def add_generation_sweep(self):
         self._append_unique_models((version, size) for version in ("8", "10", "11", "12", "26")
@@ -365,9 +374,12 @@ class ModelComparisonPanel(tk.Frame):
 
     def add_weights(self):
         filename = filedialog.askopenfilename(parent=self.winfo_toplevel(),
-                                              title="Choose YOLO .pt weights", filetypes=[("YOLO weights", "*.pt")])
+                                              title="Choose Ultralytics .pt weights", filetypes=[("Ultralytics weights", "*.pt")])
         if filename:
-            self.models.append({"model_path": filename})
+            from model_architecture import choose_architecture
+            try: architecture = choose_architecture(filename, self.winfo_toplevel())
+            except ValueError: return
+            self.models.append({"model_path": filename, "architecture": architecture})
             self._refresh_queue(select_last=True)
 
     def _selected(self):
@@ -409,6 +421,7 @@ class ModelComparisonPanel(tk.Frame):
             "output_dir": self.output.get().strip().strip('"') or None,
             "epochs": int(duration_text) if duration_mode == "Epochs" else None,
             "time": float(duration_text) if duration_mode == "Hours" else None,
+            "patience": self.patience.get(),
             "batch": int(self.batch.get()), "imgsz": int(self.imgsz.get()),
             "cache": self.cache.get(), "workers": int(self.workers.get()),
             "cls_weight": float(self.cls_weight.get().replace(",", ".")),

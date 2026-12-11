@@ -121,7 +121,8 @@ class RecallGUIStopButton(unittest.TestCase):
         gui.source_var.set(str(Path(__file__).parent))
         gui.mode_var.set('Image folder')
         # Bypass settings validation; the background worker will wait for Stop.
-        with patch.object(gui, '_settings', return_value={'model': 'fake'}), \
+        with patch('model_architecture.choose_architecture', return_value='YOLO'), \
+             patch.object(gui, '_settings', return_value={'model': 'fake'}), \
              patch.object(recall, 'evaluate', side_effect=self._wait_for_cancel):
             gui._start(False)
             self.assertTrue(gui.busy)

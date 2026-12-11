@@ -1,4 +1,4 @@
-"""Read a previous HPT result and propose an editable, bounded follow-up search.
+"""Read a previous HPT result and propose an editable follow-up search.
 
 A best_hyperparameters.yaml is a seed for a NEW experiment, not a tuner
 checkpoint.  Genuine continuation is handled separately using the full run
@@ -10,7 +10,10 @@ import json
 import math
 from pathlib import Path
 
-from hyperparameter_tuning import RANGES, best_trial, read_trials
+from hyperparameter_tuning import (RANGES, PROBABILITY_PARAMETERS, UNIT_INTERVAL_PARAMETERS,
+                                   MOMENTUM_PARAMETERS, INTEGER_PARAMETERS,
+                                   valid_parameter_value, validate_search_interval,
+                                   best_trial, read_trials)
 
 LOG_PARAMETERS = frozenset(('lr0', 'weight_decay'))
 
@@ -90,21 +93,20 @@ def load_tuning_source(path):
             center = float(value)
         except (TypeError, ValueError):
             continue
-        lo, hi = RANGES[key]
-        if math.isfinite(center) and lo <= center <= hi:
+        if valid_parameter_value(key, center):
             numeric[key] = center
     if not numeric:
-        raise ValueError('No supported numeric hyperparameters within the allowed tuning ranges.')
+        raise ValueError('No supported numeric hyperparameters with valid values.')
     return {'hyperparameters': numeric, 'source': str(path), 'folder': folder,
             'settings': config, 'previous_space': source_space,
             'winner': winner, 'engine': (config or {}).get('engine')}
 
 
 def propose_refinement(values, previous_space=None, width=0.20, threshold=0.07):
-    """Propose editable bounds and annotate search-boundary hits.
+    """Propose a follow-up space, retaining meaningful user-defined ranges.
 
-    Search values remain inside the GUI's allowed ranges. Parameters found at
-    a previous search boundary are flagged, never silently declared converged.
+    The suggested starting intervals are used for defaults, but are NOT hard
+    caps. A search which found cls=8 must be refinable beyond cls=4.
     """
     if not 0 < width <= 2:
         raise ValueError('Search width must be greater than 0 and at most 200%.')
@@ -113,46 +115,56 @@ def propose_refinement(values, previous_space=None, width=0.20, threshold=0.07):
     previous_space = previous_space or {}
     proposals = {}
     for key, center in values.items():
-        if key not in RANGES:
+        if key not in RANGES or not valid_parameter_value(key, center):
             continue
-        global_lo, global_hi = RANGES[key]
         center = float(center)
-        if not math.isfinite(center) or not global_lo <= center <= global_hi:
-            continue
-        old_bounds = previous_space.get(key)
+        preset_lo, preset_hi = RANGES[key]
+        saved_bounds = previous_space.get(key)
         try:
-            old_lo, old_hi = (float(old_bounds[0]), float(old_bounds[1]))
-            if not (global_lo <= old_lo < old_hi <= global_hi):
-                raise ValueError('Out-of-range old search bounds')
-        except (TypeError, IndexError, KeyError, ValueError):
-            old_lo, old_hi = global_lo, global_hi
-        fraction = (center - old_lo) / (old_hi - old_lo)
-        at_min = fraction <= threshold
-        at_max = fraction >= 1-threshold
-        # Multiplicative search width is preferable for rates that span orders
-        # of magnitude. Zero-valued weight decay gets a small additive width.
+            old_lo, old_hi = validate_search_interval(key, saved_bounds[0], saved_bounds[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            if preset_lo <= center <= preset_hi:
+                old_lo, old_hi = preset_lo, preset_hi
+            else:
+                radius = max(abs(center)*width, (preset_hi-preset_lo)*.012)
+                old_lo, old_hi = max(0., center-radius), center+radius
+                if key == 'lr0':
+                    old_lo = max(1e-12, old_lo)
+        # Keep historical narrowing within recommended bounds only if the
+        # entire old search and winner were themselves inside that preset.
+        use_preset_limits = (preset_lo <= center <= preset_hi and
+                             preset_lo <= old_lo < old_hi <= preset_hi)
+        fraction = (center-old_lo)/(old_hi-old_lo)
+        at_min, at_max = fraction <= threshold, fraction >= 1-threshold
         if key in LOG_PARAMETERS and center > 0:
-            lo, hi = center / (1 + width), center * (1 + width)
+            lo, hi = center/(1+width), center*(1+width)
         else:
-            radius = max(abs(center) * width, (global_hi - global_lo) * .012)
-            lo, hi = center - radius, center + radius
-        # A boundary hit calls for continued exploration *past* the previous
-        # boundary, where supported, rather than blind narrowing inside it.
-        if at_min and old_lo > global_lo:
-            lo = min(lo, old_lo - (old_hi - old_lo) * .15)
-        if at_max and old_hi < global_hi:
-            hi = max(hi, old_hi + (old_hi - old_lo) * .15)
-        lo = max(global_lo, lo)
-        hi = min(global_hi, hi)
+            radius = max(abs(center)*width, (preset_hi-preset_lo)*.012)
+            lo, hi = center-radius, center+radius
+        if at_min and old_lo > (preset_lo if use_preset_limits else 0):
+            lo = min(lo, old_lo-(old_hi-old_lo)*.15)
+        if at_max:
+            hi = max(hi, old_hi+(old_hi-old_lo)*.15) if not use_preset_limits or old_hi < preset_hi else hi
+        lo = max(preset_lo if use_preset_limits else (1e-12 if key == 'lr0' else 0.), lo)
+        if use_preset_limits:
+            hi = min(preset_hi, hi)
+        if key in UNIT_INTERVAL_PARAMETERS:
+            hi = min(hi, 1.)
+        if key in MOMENTUM_PARAMETERS:
+            hi = min(hi, .999999)
+        if key in INTEGER_PARAMETERS:
+            lo, hi = float(math.floor(lo)), float(math.ceil(hi))
+            if lo == hi:
+                hi += 1
         if lo >= hi:
-            radius = (global_hi - global_lo) * 0.01
-            lo = max(global_lo, center - radius)
-            hi = min(global_hi, center + radius)
-        if lo >= hi:
+            continue
+        try:
+            validate_search_interval(key, lo, hi)
+        except ValueError:
             continue
         flag = ('Near lower bound' if at_min else 'Near upper bound' if at_max else '')
-        if flag and (center <= global_lo or center >= global_hi):
-            flag += ' (global limit)'
+        if flag and use_preset_limits and (center <= preset_lo or center >= preset_hi):
+            flag += ' (preset edge)'
         proposals[key] = {'center': center, 'min': lo, 'max': hi,
                           'warning': flag, 'previous': (old_lo, old_hi)}
     return proposals

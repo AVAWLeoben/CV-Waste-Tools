@@ -60,7 +60,7 @@ class DatasetSanitisePanel(ttk.Frame):
         methods = ttk.Frame(self)
         methods.grid(row=3, column=1, columnspan=2, sticky="w")
         ttk.Radiobutton(methods, text="Empty .txt labels", variable=self.method, value="labels").pack(side="left", padx=(0, 18))
-        ttk.Radiobutton(methods, text="YOLO model finds no objects", variable=self.method, value="model").pack(side="left")
+        ttk.Radiobutton(methods, text="Model finds no objects", variable=self.method, value="model").pack(side="left")
 
         caption(4, "Model (.pt / .engine / .onnx)")
         self.model_entry = ttk.Entry(self, textvariable=self.model)
@@ -182,8 +182,8 @@ class DatasetSanitisePanel(ttk.Frame):
                 self.output.set(str(root.parent / (root.name + "_sanitised")))
 
     def _choose_model(self):
-        name = filedialog.askopenfilename(parent=self, title="Choose YOLO model",
-            filetypes=[("YOLO models", "*.pt *.engine *.onnx"), ("All files", "*.*")])
+        name = filedialog.askopenfilename(parent=self, title="Choose model",
+            filetypes=[("Ultralytics models", "*.pt *.engine *.onnx"), ("All files", "*.*")])
         if name:
             self.model.set(name)
 
@@ -197,10 +197,17 @@ class DatasetSanitisePanel(ttk.Frame):
             self.output.set(str(Path(folder) / (name + "_sanitised")))
 
     def _settings(self):
-        return validate_settings({"source": self.source.get(), "method": self.method.get(),
+        from model_architecture import choose_architecture
+        settings = validate_settings({"source": self.source.get(), "method": self.method.get(),
             "action": self.action.get(), "output": self.output.get(), "model": self.model.get(),
             "conf": self.conf.get(), "imgsz": self.imgsz.get(), "batch": self.batch.get(),
             "device": self.device.get(), "include_missing": self.include_missing.get()})
+        if settings["method"] == "model":
+            architecture = None
+            if self.preview_settings and self.preview_settings.get("model") == settings["model"]:
+                architecture = self.preview_settings.get("architecture")
+            settings["architecture"] = architecture or choose_architecture(settings["model"], self)
+        return settings
 
     def _launch(self, phase, *, settings=None):
         self.logs_dir.mkdir(parents=True, exist_ok=True)
