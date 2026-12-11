@@ -28,6 +28,8 @@ import time
 import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 import numpy as np
 

@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 from training_charts import LiveMetricsGraph
 

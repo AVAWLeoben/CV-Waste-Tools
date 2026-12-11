@@ -64,6 +64,8 @@ def _normalize_device_choice(device):
 
 
 from augmentation_options import validate_augmentation, edit_augmentation
+from training_hyperparameters import (edit_hyperparameters, validate_hyperparameters,
+                                      summary as hyperparameter_summary, KEYS as HYPERPARAMETER_KEYS)
 from training_yaml_import import parse_training_yaml, validate_training_overrides, validate_patience
 
 
@@ -299,11 +301,11 @@ def _select_multiple_directories(parent, initial_dir=None, title="Select dataset
     """
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    import studio_paths
+    studio_paths.install_dialog_defaults()
     from pathlib import Path
 
-    current = Path(initial_dir or Path.home()).expanduser().resolve()
-    if not current.is_dir():
-        current = Path.home()
+    current = Path(studio_paths.start_dir(initial_dir)).resolve()
     dialog = tk.Toplevel(parent)
     dialog.title(title)
     dialog.geometry("820x650")
@@ -543,6 +545,8 @@ def _show_autosplit_configuration(dataset_paths, weights, ignore_empty_images,
     """GUI: add/remove source folders, choose output folder and split settings."""
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    import studio_paths
+    studio_paths.install_dialog_defaults()
     from pathlib import Path
 
     root = tk.Tk()
@@ -602,7 +606,7 @@ def _show_autosplit_configuration(dataset_paths, weights, ignore_empty_images,
     actions.grid(row=1, column=3, sticky="n", padx=(12, 0), pady=6)
 
     def add_folder():
-        initial = str(Path(sources[-1]).parent) if sources else os.path.expanduser("~")
+        initial = studio_paths.start_dir(Path(sources[-1]).parent if sources else None)
         chosen = _select_multiple_directories(root, initial, "Add dataset folders")
         for selected in chosen:
             path = str(Path(selected).resolve())
@@ -635,11 +639,7 @@ def _show_autosplit_configuration(dataset_paths, weights, ignore_empty_images,
 
     def browse_output():
         nonlocal output_auto
-        initial = output_var.get().strip()
-        if not os.path.isdir(initial):
-            initial = str(Path(initial).parent) if initial else os.path.expanduser("~")
-        if not os.path.isdir(initial):
-            initial = os.path.expanduser("~")
+        initial = studio_paths.start_dir(output_var.get().strip())
         chosen = filedialog.askdirectory(parent=root, title="Choose Output Folder",
                                          initialdir=initial, mustexist=True)
         if chosen:
@@ -796,14 +796,15 @@ def _autosplit_combined_names(sources, eligible_images, label_for):
 
 
 def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
-                      ignore_empty_images=True, dataset_paths=None, output_dir=None):
+                      ignore_empty_images=False, dataset_paths=None, output_dir=None):
     """Combine one or more datasets into YOLO split lists, without copying images.
 
     ``dataset_path`` accepts one folder or a list of folders for compatibility.
     ``dataset_paths`` is the clearer multi-source keyword argument.
     With no paths provided, opens a Tkinter window allowing the user to add
     multiple source folders, remove selections, choose an output directory,
-    set split ratios and toggle IGNORE EMPTY IMAGES (on by default).
+    set split ratios and toggle IGNORE EMPTY IMAGES (off by default, so
+    background images without labels stay in the split, as in Ultralytics).
 
     Each source may contain ``images/`` and ``labels/`` subfolders, or mixed
     images and labels together. The function invokes Ultralytics autosplit
@@ -1161,6 +1162,8 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     import math
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    import studio_paths
+    studio_paths.install_dialog_defaults()
     from pathlib import Path
 
     embedded = parent is not None
@@ -1378,7 +1381,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     def add_source():
         # One native folder dialog: no custom picker + second navigation window.
-        initial = str(Path(sources[-1]).parent) if sources else str(Path.home())
+        initial = studio_paths.start_dir(Path(sources[-1]).parent if sources else None)
         path = filedialog.askdirectory(parent=root, initialdir=initial,
                                        title="Add a dataset folder", mustexist=True)
         if path:
@@ -1419,9 +1422,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
     def browse_output():
         nonlocal output_custom
-        initial = Path(split_output.get()).parent if split_output.get() else Path.home()
-        if not initial.is_dir():
-            initial = Path.home()
+        initial = studio_paths.start_dir(Path(split_output.get()).parent if split_output.get() else None)
         path = filedialog.askdirectory(parent=root, title="Choose split output folder",
                                        initialdir=str(initial), mustexist=True)
         if path:
@@ -1437,9 +1438,11 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Label(split_tab, text="Adjust any split; totals remain 100%.",
               foreground="#555555").grid(row=4, column=0, columnspan=3,
                                              sticky="w", pady=(0, 8))
-    ignore_empty = tk.BooleanVar(value=True)
+    # Off by default: Ultralytics trains on unlabeled background images, which
+    # teaches the model to suppress false positives.
+    ignore_empty = tk.BooleanVar(value=False)
     ttk.Checkbutton(split_tab, variable=ignore_empty,
-                    text="Exclude images without non-empty annotations").grid(
+                    text="Exclude background images (no annotations) from train and val").grid(
         row=5, column=0, columnspan=3, sticky="w", pady=(15, 10))
     ttk.Label(split_tab, text="Class names (optional)").grid(row=6, column=0, sticky="w", pady=8)
     class_names = tk.StringVar()
@@ -1499,7 +1502,6 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
         size_picker.configure(values=("l", "x") if is_rt else ("n", "s", "m", "l", "x"))
         if is_rt and size.get() not in ("l", "x"):
             size.set("l")
-        cls_entry.configure(state="disabled" if is_rt else "normal")
     def selected_version():
         return "rtdetr" if model_type.get() == RTDETR else version.get()
     field("Pretrained weights (.pt)", 3)
@@ -1537,13 +1539,13 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Label(train_tab, text="Epochs without validation fitness improvement. 0 = disabled.",
               foreground="#555555", wraplength=260).grid(row=6, column=2, sticky="w", padx=(8, 0))
     field("Batch size", 7)
-    batch = tk.StringVar(value="4")
+    batch = tk.StringVar(value="16")
     ttk.Entry(train_tab, textvariable=batch, width=15).grid(row=7, column=1, sticky="w")
     field("Image size (imgsz)", 8)
     imgsz = tk.StringVar(value="640")
     ttk.Entry(train_tab, textvariable=imgsz, width=15).grid(row=8, column=1, sticky="w")
     field("Cache", 9)
-    cache = tk.StringVar(value="disk")
+    cache = tk.StringVar(value="off")
     ttk.Combobox(train_tab, textvariable=cache, values=("off", "ram", "disk"),
                  width=15, state="readonly").grid(row=9, column=1, sticky="w", pady=8)
     ttk.Label(train_tab, text="disk = builds .npy files next to the images on the first epoch, "
@@ -1556,18 +1558,11 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Label(train_tab, text="Dataloader worker processes. 0 = main process only (slowest).",
               wraplength=260, foreground="#555555").grid(
         row=11, column=2, sticky="w", padx=(8, 0))
-    field("CLS loss weight", 12)
-    cls_weight = tk.StringVar(value="0.5")
-    cls_entry = ttk.Entry(train_tab, textvariable=cls_weight, width=15)
-    cls_entry.grid(row=12, column=1, sticky="w")
     model_type.trace_add("write", adapt_model_type)
     def adapt_custom_weights(*_):
         found = identify_architecture(custom_weights.get())
         if found: model_type.set(found)
     custom_weights.trace_add("write", adapt_custom_weights)
-    ttk.Label(train_tab, text="Default 0.5; higher values prioritize classification loss.",
-              foreground="#555555", wraplength=260).grid(
-        row=12, column=2, sticky="w", padx=(8, 0))
     field("Training device", 13)
     choices = {"auto": "Auto (prefer GPU)", "cpu": "CPU", "gpu": "GPU 0 (CUDA)"}
     device = tk.StringVar(value=choices["auto"])
@@ -1594,7 +1589,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     def browse_results():
         nonlocal results_custom
         path = filedialog.askdirectory(parent=root, title="Choose training results folder",
-                                       initialdir=str(Path.home()), mustexist=True)
+                                       initialdir=studio_paths.start_dir(results_folder.get()), mustexist=True)
         if path:
             results_custom = True
             results_folder.set(path)
@@ -1638,6 +1633,19 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Label(train_tab, textvariable=augmentation_summary).grid(
         row=21, column=1, columnspan=2, sticky="w", padx=(8, 0))
 
+    # Optimizer, learning rate, warmup and loss weights (incl. CLS) in one window.
+    hyperparameters = {}
+    hyperparameter_text = tk.StringVar(value="Ultralytics defaults")
+    def apply_hyperparameters(values):
+        hyperparameters.clear()
+        hyperparameters.update(values)
+        hyperparameter_text.set(hyperparameter_summary(values))
+    ttk.Button(train_tab, text="Hyperparameters…", command=lambda: edit_hyperparameters(
+        root, hyperparameters, apply_hyperparameters,
+        rtdetr=model_type.get() == RTDETR)).grid(row=22, column=0, sticky="w", pady=(6, 6))
+    ttk.Label(train_tab, textvariable=hyperparameter_text, wraplength=600).grid(
+        row=22, column=1, columnspan=2, sticky="w", padx=(8, 0))
+
     def _training_yaml_preview(info):
         """Inspect the exact imported settings before altering the form."""
         import json
@@ -1672,6 +1680,15 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
 
         def apply_import():
             ui = info["visible"]
+            # Hyperparameters go to their own window; the rest stays "advanced".
+            imported_hp = {k: v for k, v in info["advanced"].items() if k in HYPERPARAMETER_KEYS}
+            if "cls" in ui:
+                imported_hp["cls"] = ui["cls"]
+            try:
+                imported_hp = validate_hyperparameters(imported_hp)
+            except ValueError as exc:
+                messagebox.showerror("Invalid training YAML", str(exc), parent=dialog)
+                return
             if "time" in ui:
                 duration_mode.set("Hours")
                 duration.set(str(ui["time"]))
@@ -1679,19 +1696,20 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 duration_mode.set("Epochs")
                 duration.set(str(ui["epochs"]))
             for key, var in (("patience", patience), ("batch", batch), ("imgsz", imgsz),
-                             ("workers", workers), ("cache", cache),
-                             ("cls", cls_weight)):
+                             ("workers", workers), ("cache", cache)):
                 if key in ui:
                     var.set(str(ui[key]))
             if "device" in ui:
                 device.set(choices[ui["device"]])
             apply_augmentation(info["augmentation"])
+            apply_hyperparameters(imported_hp)
             imported_advanced.clear()
-            imported_advanced.update(info["advanced"])
+            imported_advanced.update({k: v for k, v in info["advanced"].items()
+                                      if k not in HYPERPARAMETER_KEYS})
             yaml_source.set(info["source"])
             yaml_status.set(
                 f"Imported: {len(ui)} GUI, {len(info['augmentation'])} augmentation, "
-                f"{len(imported_advanced)} advanced settings. "
+                f"{len(imported_hp)} hyperparameter, {len(imported_advanced)} advanced settings. "
                 f"{len(info['skipped'])} ignored/protected; settings in the GUI may be edited.")
             dialog.destroy()
 
@@ -1806,9 +1824,16 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     anno_iou = tk.StringVar(value="0.70")
     anno_iou_entry = ttk.Entry(annotate_tab, textvariable=anno_iou, width=16)
     anno_iou_entry.grid(row=7, column=1, sticky="w")
+    anno_agnostic = tk.BooleanVar(value=True)
+    anno_agnostic_check = ttk.Checkbutton(
+        annotate_tab, variable=anno_agnostic,
+        text="Class-agnostic NMS (one box per object across classes)")
+    anno_agnostic_check.grid(row=7, column=2, sticky="w", padx=(10, 0))
     def adapt_anno_model(*_):
         source = anno_weights.get() if anno_model_source.get() == "Trained .pt file" else anno_pretrained.get()
-        anno_iou_entry.configure(state="disabled" if identify_architecture(source) == RTDETR else "normal")
+        state = "disabled" if identify_architecture(source) == RTDETR else "normal"
+        anno_iou_entry.configure(state=state)
+        anno_agnostic_check.configure(state=state)
     for var in (anno_model_source, anno_weights, anno_pretrained):
         var.trace_add("write", adapt_anno_model)
     annotate_field(8, "Maximum detections (max_det)")
@@ -1864,6 +1889,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 "device": anno_device.get(),
                 "labels_folder": anno_labels.get().strip().strip('"') or None,
                 "overwrite": anno_overwrite.get(),
+                "agnostic_nms": bool(anno_agnostic.get()),
             }
             try:
                 _settings(**annotation)
@@ -1931,7 +1957,9 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 n_workers = int(workers.get())
                 if n_workers < 0:
                     raise ValueError("Workers must be a non-negative integer.")
-                selected_cls_weight = 0.5 if architecture == RTDETR else _validate_cls_weight(cls_weight.get())
+                chosen_hp = validate_hyperparameters(hyperparameters)
+                selected_cls_weight = 0.5 if architecture == RTDETR else _validate_cls_weight(
+                    chosen_hp.pop("cls", 0.5))
                 if n_batch <= 0 or n_imgsz <= 0:
                     raise ValueError("Batch and image size must be positive integers.")
                 duration_text = duration.get().strip().replace(",", ".")
@@ -1957,7 +1985,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     "cleanup_disk_cache": cleanup_disk_cache.get(),
                     "cls_weight": selected_cls_weight,
                     "augmentation": validate_augmentation(augmentation),
-                    "training_overrides": validate_training_overrides(imported_advanced),
+                    "training_overrides": validate_training_overrides({**imported_advanced, **chosen_hp}),
                     "device": next(k for k, v in choices.items() if v == device.get()),
                     "auto_install_cuda": cuda_install.get(),
                     "project": project_path, "run_name": run_name.get().strip() or "train",
@@ -2121,11 +2149,11 @@ def _train_with_compact_progress(model, train_args, compact_progress=True):
 
 def autosplit_and_train_model(
     dataset_paths=None, output_dir=None, weights=(0.8, 0.1, 0.1),
-    ignore_empty_images=True, train_after_split=True, class_names=None,
+    ignore_empty_images=False, train_after_split=True, class_names=None,
     version="11", size="l", model_path=None, epochs=100, time=None,
-    batch=4, imgsz=640, device="auto", auto_install_cuda=False,
+    batch=16, imgsz=640, device="auto", auto_install_cuda=False,
     project=None, run_name="train", compact_progress=True, cls_weight=0.5,
-    existing_data_yaml=None, cache="disk", workers=8,
+    existing_data_yaml=None, cache="off", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
     training_overrides=None, architecture=None, patience=None,
 ):
@@ -2268,7 +2296,7 @@ def autosplit_and_train_model(
     if augmentation:
         print(f"Augmentation overrides: {augmentation}")
     if training_overrides:
-        print(f"Imported advanced training parameters: {training_overrides}")
+        print(f"Hyperparameters / advanced training parameters: {training_overrides}")
     if time is not None:
         kwargs["time"] = time
     else:

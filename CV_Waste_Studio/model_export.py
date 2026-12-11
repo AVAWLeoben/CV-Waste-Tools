@@ -346,7 +346,12 @@ def build_export_kwargs(config, supports_quantize=True):
               "imgsz": config["imgsz"], "batch": config["batch"],
               "device": config["device"] if config["device"] != "auto" else None}
     if fmt in ("onnx", "engine"):
-        result.update(dynamic=config["dynamic"], simplify=config["simplify"], nms=config["nms"])
+        result.update(dynamic=config["dynamic"], simplify=config["simplify"])
+        # Send nms only when "Embed NMS" is ticked. Leaving it out gives the same
+        # output as a plain model.export(): nms=False would switch YOLO26 to its
+        # NMS-free head (Ultralytics 8.4.x), unlike its own predict/val default.
+        if config["nms"]:
+            result["nms"] = True
         if config["opset"]:
             result["opset"] = config["opset"]
     if fmt == "engine" and config["workspace"]:

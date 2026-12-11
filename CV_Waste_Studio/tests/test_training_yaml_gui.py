@@ -49,7 +49,9 @@ class YAMLImportGUI(unittest.TestCase):
                 self.assertTrue(status)
                 entries = [w.get() for w in descendants(root) if isinstance(w, ttk.Entry)]
                 self.assertIn('960', entries)
-                self.assertIn('2.2', entries)
+                hp = [w.cget('text') for w in descendants(root) if isinstance(w, ttk.Label)
+                      and str(w.cget('text')).startswith('Custom:')]
+                self.assertTrue(hp and 'cls=2.2' in hp[0] and 'lr0=0.0003' in hp[0], hp)
                 self.assertIn('6', entries)
                 self.assertIn(str(path), entries)
             finally:

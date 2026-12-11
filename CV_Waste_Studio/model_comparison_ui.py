@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 from augmentation_options import edit_augmentation
 from model_comparison_worker import parse_event, validate_settings
@@ -192,9 +194,9 @@ class ModelComparisonPanel(tk.Frame):
         self.duration_type = tk.StringVar(value="Epochs")
         self.epochs = tk.StringVar(value="30")
         self.patience = tk.StringVar(value="100")
-        self.batch = tk.StringVar(value="4")
+        self.batch = tk.StringVar(value="16")
         self.imgsz = tk.StringVar(value="640")
-        self.cache = tk.StringVar(value="disk")
+        self.cache = tk.StringVar(value="off")
         self.workers = tk.StringVar(value="8")
         self.cls_weight = tk.StringVar(value="0.5")
         self.eval_batch = tk.StringVar(value="4")

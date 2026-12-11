@@ -9,6 +9,8 @@ import signal
 import subprocess
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 from hyperparameter_tuning import PRESETS, RANGES, best_trial, create_run_name, read_trials, validate_settings
 from tuning_refinement import (load_tuning_source, propose_refinement, saved_settings,
@@ -139,7 +141,7 @@ class HyperparameterTuningPanel(tk.Frame):
         self.iterations=tk.StringVar(value='20')
         self.epochs=tk.StringVar(value='25')
         self.imgsz=tk.StringVar(value='640')
-        self.batch=tk.StringVar(value='8')
+        self.batch=tk.StringVar(value='16')
         self.workers=tk.StringVar(value='8')
         self.cache=tk.StringVar(value='off')
         self.optimizer=tk.StringVar(value='AdamW')

@@ -3,6 +3,8 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+import studio_paths
+studio_paths.install_dialog_defaults()
 from class_replacement import scan, replace, class_id
 
 

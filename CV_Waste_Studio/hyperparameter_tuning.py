@@ -125,7 +125,7 @@ def validate_settings(config):
     epochs = _int(config.get('epochs', 25), 'Epochs per trial', 1, 1000)
     trials = _int(config.get('iterations', 20), 'Tuning trials', 2, 1000)
     imgsz = _int(config.get('imgsz', 640), 'Image size', 32, 8192)
-    batch = _int(config.get('batch', 8), 'Batch size', 1, 1024)
+    batch = _int(config.get('batch', 16), 'Batch size', 1, 1024)
     workers = _int(config.get('workers', 8), 'Dataloader workers', 0, 128)
     cache = str(config.get('cache', 'off')).lower()
     if cache not in ('off', 'disk', 'ram'):

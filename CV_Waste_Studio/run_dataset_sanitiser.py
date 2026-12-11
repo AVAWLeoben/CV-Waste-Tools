@@ -17,7 +17,7 @@ def main(args=None):
         scan_dataset(job["settings"], job["plan"])
     elif job.get("phase") == "apply":
         from dataset_sanitiser import apply_plan
-        apply_plan(job["plan"])
+        apply_plan(job["plan"], job.get("selected"))
     else:
         raise ValueError("Unknown sanitisation phase; expected scan or apply.")
 

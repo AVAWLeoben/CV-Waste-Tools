@@ -59,7 +59,9 @@ class DatasetWorkflows(unittest.TestCase):
         self.assertIsNone(results["split"])
         self.assertEqual(results["training"], "simulated-train")
         self.assertEqual(invocations[1]["data"], str(self.yaml))
-        self.assertEqual(invocations[1]["cache"], "disk")
+        # Defaults match Ultralytics: cache off (False), batch 16.
+        self.assertIs(invocations[1]["cache"], False)
+        self.assertEqual(invocations[1]["batch"], 16)
         self.assertEqual(invocations[1]["workers"], 8)
         self.assertEqual(self.yaml.read_bytes(), existing_bytes)
 

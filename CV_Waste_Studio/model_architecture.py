@@ -106,6 +106,119 @@ def identify_architecture(model):
     return _text_architecture(path.stem)
 
 
+_INT_OPS = frozenset(('BININT', 'BININT1', 'BININT2', 'INT', 'LONG', 'LONG1'))
+_MEMO_PUT = frozenset(('BINPUT', 'LONG_BINPUT', 'PUT', 'MEMOIZE'))
+_MEMO_GET = frozenset(('BINGET', 'LONG_BINGET', 'GET'))
+_STRING_OPS = frozenset(('SHORT_BINUNICODE', 'BINUNICODE', 'UNICODE', 'BINUNICODE8'))
+
+
+def _imgsz_value(ops, start):
+    """Read an int or a short list/tuple of ints that follows an 'imgsz' key."""
+    values = []
+    for name, arg in ops[start:start + 12]:
+        if name in _MEMO_PUT or (not values and name in ('EMPTY_LIST', 'MARK')):
+            continue
+        if name in _INT_OPS and isinstance(arg, int):
+            values.append(arg)
+            continue
+        break
+    if len(values) == 1 and 32 <= values[0] <= 8192:
+        return values[0]
+    if len(values) == 2 and all(32 <= v <= 8192 for v in values):
+        return tuple(values)
+    return None
+
+
+def checkpoint_imgsz(model):
+    """Return the training image size stored in an Ultralytics .pt checkpoint.
+
+    Reads the 'imgsz' entry of the checkpoint's training arguments from the
+    pickle opcodes, without executing the pickle. Returns None if not found.
+    """
+    path = Path(str(model).strip().strip('"')).expanduser()
+    if path.suffix.lower() != '.pt' or not path.is_file():
+        return None
+    try:
+        if not zipfile.is_zipfile(path):
+            return None
+        with zipfile.ZipFile(path) as archive:
+            member = next((x for x in archive.infolist() if x.filename.endswith('/data.pkl')), None)
+            if member is None or member.file_size > 32 * 1024 * 1024:
+                return None
+            ops = [(op.name, arg) for op, arg, _ in pickletools.genops(archive.read(member))]
+    except (OSError, ValueError, RuntimeError, EOFError, zipfile.BadZipFile):
+        return None
+    memo, next_index, last = {}, 0, None
+    found, in_train_args = [], False
+    for i, (name, arg) in enumerate(ops):
+        if name in _STRING_OPS:
+            last = arg
+            in_train_args = in_train_args or arg == 'train_args'
+            if arg == 'imgsz':
+                found.append((in_train_args, _imgsz_value(ops, i + 1)))
+        elif name in _MEMO_PUT:
+            index = next_index if name == 'MEMOIZE' else int(arg)
+            memo[index] = last
+            next_index = max(next_index, index + 1) if name != 'MEMOIZE' else next_index + 1
+        elif name in _MEMO_GET:
+            last = memo.get(int(arg))
+            in_train_args = in_train_args or last == 'train_args'
+            if last == 'imgsz':
+                found.append((in_train_args, _imgsz_value(ops, i + 1)))
+        else:
+            last = None
+    # Ultralytics rebuilds model.args from the checkpoint's train_args when it
+    # loads a .pt, so export/predict use that value. Fall back to any imgsz.
+    preferred = [value for after, value in found if after and value is not None]
+    others = [value for _, value in found if value is not None]
+    return (preferred or others or [None])[0]
+
+
+def _square(size):
+    return size[0] if isinstance(size, (list, tuple)) and len(size) == 2 and size[0] == size[1] else size
+
+
+def _parse_size(value):
+    numbers = [int(x) for x in re.findall(r'\d+', str(value))]
+    if len(numbers) in (1, 2) and all(32 <= n <= 8192 for n in numbers):
+        return _square(numbers[0] if len(numbers) == 1 else tuple(numbers))
+    return None
+
+
+def model_imgsz(model):
+    """Training/export image size of a .pt or .onnx model, or None if unknown.
+
+    .pt: the checkpoint's training size. .onnx: the 'imgsz' metadata that
+    Ultralytics writes on export (needs the optional onnx package), else the
+    Studio export_summary.json next to the file.
+    """
+    path = Path(str(model).strip().strip('"')).expanduser()
+    suffix = path.suffix.lower()
+    if suffix == '.pt':
+        size = checkpoint_imgsz(path)
+        return _square(size) if size is not None else None
+    if suffix != '.onnx' or not path.is_file():
+        return None
+    try:
+        import onnx
+        graph = onnx.load(str(path), load_external_data=False)
+        props = {x.key: x.value for x in graph.metadata_props}
+        if props.get('imgsz'):
+            found = _parse_size(props['imgsz'])
+            if found is not None:
+                return found
+    except Exception:
+        # The onnx package is optional; fall back to the Studio export summary.
+        pass
+    try:
+        summary = json.loads((path.parent / 'export_summary.json').read_text(encoding='utf-8'))
+        if Path(summary.get('exported_model', '')).name == path.name:
+            return _parse_size(summary.get('settings', {}).get('imgsz'))
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def choose_architecture(model, parent=None):
     found = identify_architecture(model)
     if found:

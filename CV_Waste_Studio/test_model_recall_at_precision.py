@@ -28,6 +28,8 @@ import threading
 try:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
+    import studio_paths
+    studio_paths.install_dialog_defaults()
 except ImportError:
     tk = filedialog = messagebox = ttk = None
 import traceback
@@ -849,7 +851,7 @@ class RecallTestGUI:
         self.output_var = tk.StringVar(value=str(Path.cwd() / "precision_recall_results"))
         self.precision_var = tk.StringVar(value="95")
         self.class_var = tk.StringVar(value="0")
-        self.imgsz_var = tk.StringVar(value="1280")
+        self.imgsz_var = tk.StringVar(value="640")  # Ultralytics default; replaced by the model's size
         self.batch_var = tk.StringVar(value="8")
         self.nms_var = tk.StringVar(value="0.7")
         self.match_var = tk.StringVar(value="0.5")
@@ -864,6 +866,7 @@ class RecallTestGUI:
         self._build_ui()
         self.model_var.trace_add("write", lambda *_: self._refresh_runtime_hint())
         self.model_var.trace_add("write", self._adapt_model_architecture)
+        self.model_var.trace_add("write", self._fill_imgsz_from_model)
         self._refresh_runtime_hint()
         if not self.embedded:
             self.root.protocol("WM_DELETE_WINDOW", self._close_standalone)
@@ -1031,7 +1034,7 @@ class RecallTestGUI:
     def _browse_saved_result(self):
         folder = filedialog.askdirectory(parent=self.root,
             title="Select a completed precision_recall_* results folder",
-            initialdir=self.output_var.get() if Path(self.output_var.get()).is_dir() else str(Path.cwd()))
+            initialdir=studio_paths.start_dir(self.output_var.get()))
         if folder:
             self._load_saved_result(folder)
 
@@ -1146,6 +1149,16 @@ class RecallTestGUI:
                     self.batch_var.set("1")
                     self._append_log("No Studio export metadata found: set image size to the engine's "
                                      "input dimensions; batch defaults to 1.")
+
+    def _fill_imgsz_from_model(self, *_):
+        """Prefill the (still editable) image size with the .pt/.onnx model's own size."""
+        from model_architecture import model_imgsz
+        size = model_imgsz(self.model_var.get())
+        if size is None:
+            return
+        text = str(size) if isinstance(size, int) else "x".join(map(str, size))
+        self.imgsz_var.set(text)
+        self._append_log(f"Image size set to {text} from the model (you can still change it).")
 
     def _adapt_model_architecture(self, *_):
         from model_architecture import identify_architecture, RTDETR

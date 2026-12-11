@@ -57,6 +57,24 @@ def _validate_output(source, output):
     return destination
 
 
+def _min_boxes(value):
+    """Images with fewer boxes than this are removed; 1 keeps the original 'empty only' rule."""
+    try:
+        text = str(value).strip()
+        number = float(text) if text else float("nan")
+    except (TypeError, ValueError):
+        number = float("nan")
+    if not math.isfinite(number) or number != int(number) or number < 1:
+        raise ValueError("Minimum boxes per image must be a whole number of at least 1.")
+    return int(number)
+
+
+def count_label_boxes(label):
+    """Count object lines in a YOLO .txt label (boxes, OBB or polygons; one object per line)."""
+    text = label.read_text(encoding="utf-8", errors="replace")
+    return sum(1 for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
 def validate_settings(settings):
     source = _root(settings.get("source", ""))
     method = settings.get("method", "labels")
@@ -67,7 +85,8 @@ def validate_settings(settings):
         raise ValueError("Choose a cleaned copy or in-place removal.")
     output = str(_validate_output(source, settings.get("output", ""))) if action == "copy" else ""
     values = {"source": str(source), "method": method, "action": action, "output": output,
-              "include_missing": bool(settings.get("include_missing", False))}
+              "include_missing": bool(settings.get("include_missing", False)),
+              "min_boxes": _min_boxes(settings.get("min_boxes", 1))}
     if method == "model":
         model = Path(str(settings.get("model", ""))).expanduser().resolve()
         if not model.is_file() or model.suffix.lower() not in {".pt", ".engine", ".onnx"}:
@@ -136,7 +155,7 @@ def discover_pairs(source):
     return pairs
 
 
-def _detect_empty(detector, images, values):
+def _detect_counts(detector, images, values):
     args = {"conf": values["conf"], "imgsz": values["imgsz"], "batch": values["batch"],
             "verbose": False, "save": False}
     if values["device"] != "auto":
@@ -155,7 +174,7 @@ def _detect_empty(detector, images, values):
                 boxes = getattr(result, "boxes", None)
             if boxes is None:
                 raise RuntimeError(f"YOLO did not return detection boxes for {image}.")
-            yield len(boxes) == 0
+            yield len(boxes)
         if offset == 0 or (offset + len(group)) % 50 == 0 or offset + len(group) == len(images):
             print(f"SCAN_PROGRESS {min(offset + len(group), len(images))}/{len(images)}", flush=True)
 
@@ -169,19 +188,26 @@ def scan_dataset(settings, plan_path):
         os.environ["YOLO_AUTOINSTALL"] = "False"
         from model_architecture import load_model
         print(f"Using Model: {values['model']} | conf={values['conf']:g} | imgsz={values['imgsz']}", flush=True)
-        empties = _detect_empty(load_model(values["model"], values.get("architecture")), [image for image, _ in pairs], values)
+        counts = _detect_counts(load_model(values["model"], values.get("architecture")), [image for image, _ in pairs], values)
     else:
-        empties = (bool(label and not label.read_text(encoding="utf-8", errors="replace").strip()) or
-                   bool(label is None and values["include_missing"]) for _, label in pairs)
+        counts = (count_label_boxes(label) if label else None for _, label in pairs)
+    min_boxes = values["min_boxes"]
+    print(f"Removing images with fewer than {min_boxes} box{'es' if min_boxes != 1 else ''}", flush=True)
     removed, all_images = [], []
     missing = 0
-    for i, ((image, label), empty) in enumerate(zip(pairs, empties), 1):
+    for i, ((image, label), boxes) in enumerate(zip(pairs, counts), 1):
         if label is None:
             missing += 1
         rel_image = str(image.relative_to(source))
         all_images.append(rel_image)
-        if empty:
+        if boxes is None:
+            # A missing label file is only removed when the user opted in, as before.
+            remove = values["include_missing"]
+        else:
+            remove = boxes < min_boxes
+        if remove:
             removed.append({"image": rel_image, "label": str(label.relative_to(source)) if label else None,
+                            "boxes": boxes,
                             "image_stat": _fingerprint(image),
                             "label_stat": _fingerprint(label) if label else None})
         if values["method"] == "labels" and (i % 1000 == 0 or i == len(pairs)):
@@ -207,6 +233,8 @@ def load_plan(plan_path):
 
 
 def _validated_plan(manifest):
+    # Plans written before the minimum-box option behave like min_boxes=1.
+    manifest["settings"].setdefault("min_boxes", 1)
     settings = validate_settings(manifest["settings"])
     source = Path(settings["source"])
     if settings != manifest["settings"]:
@@ -297,8 +325,21 @@ def _rewrite_manifests(dest, source, remove_set, *, inplace=False):
     return rewritten, dropped
 
 
-def apply_plan(plan_path):
-    manifest = load_plan(plan_path)
+def select_candidates(manifest, selected):
+    """Keep only the preview candidates the user ticked (relative image paths)."""
+    if selected is None:
+        return manifest
+    chosen = {str(item) for item in selected}
+    known = {record["image"] for record in manifest["remove"]}
+    unknown = sorted(chosen - known)
+    if unknown:
+        raise ValueError(f"Selected images are not in the preview plan; scan again: {unknown[:3]}")
+    return {**manifest, "remove": [record for record in manifest["remove"] if record["image"] in chosen]}
+
+
+def apply_plan(plan_path, selected=None):
+    """Apply a preview plan. ``selected`` limits removal to those preview images (None = all)."""
+    manifest = select_candidates(load_plan(plan_path), selected)
     values, candidates = _validated_plan(manifest)
     source = Path(values["source"])
     remove_set = {p for image, label in candidates for p in (image, label) if p is not None}

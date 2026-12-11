@@ -38,7 +38,7 @@ def annotation_paths(dataset_folder, labels_folder=None):
 
 
 def _settings(dataset_folder, model, conf, iou, max_det, imgsz, device,
-              labels_folder, overwrite):
+              labels_folder, overwrite, agnostic_nms=True):
     images, labels = annotation_paths(dataset_folder, labels_folder)
     model = str(model).strip()
     if not model:
@@ -62,6 +62,8 @@ def _settings(dataset_folder, model, conf, iou, max_det, imgsz, device,
         raise ValueError("IoU must be between 0 and 1.")
     if max_det < 1 or imgsz < 32:
         raise ValueError("Max detections must be >= 1 and image size >= 32.")
+    if not isinstance(agnostic_nms, bool):
+        raise ValueError("Class-agnostic NMS must be on or off.")
     device = str(device).strip().lower()
     if device not in ("auto", "cpu", "0"):
         raise ValueError("Device must be auto, CPU or GPU 0.")
@@ -70,7 +72,7 @@ def _settings(dataset_folder, model, conf, iou, max_det, imgsz, device,
 
 def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
                         imgsz=1280, device="auto", labels_folder=None,
-                        overwrite=False, architecture=None):
+                        overwrite=False, architecture=None, agnostic_nms=True):
     """Predict boxes for images and write normalized YOLO class/x/y/w/h lines.
 
     Skips already-labelled files by default. Writes every *new* label file,
@@ -78,7 +80,8 @@ def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
     repeatedly inferred in later runs. Never creates a dataset split.
     """
     images_dir, labels_dir, model, conf, iou, max_det, imgsz, device, overwrite = _settings(
-        dataset_folder, model, conf, iou, max_det, imgsz, device, labels_folder, overwrite
+        dataset_folder, model, conf, iou, max_det, imgsz, device, labels_folder, overwrite,
+        agnostic_nms
     )
     images = sorted((p for p in images_dir.rglob("*")
                      if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES),
@@ -99,7 +102,8 @@ def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
     print(f"Pre-annotation model: {model}", flush=True)
     print(f"Images: {images_dir} ({len(images)} files)", flush=True)
     print(f"YOLO labels: {labels_dir} | existing labels: {'overwrite' if overwrite else 'skip'}", flush=True)
-    print(f"conf={conf:g} | iou={iou:g} | max_det={max_det} | imgsz={imgsz} | device={device}", flush=True)
+    print(f"conf={conf:g} | iou={iou:g} | agnostic_nms={agnostic_nms} | max_det={max_det} "
+          f"| imgsz={imgsz} | device={device}", flush=True)
     print("NOTE: Class IDs come from the selected model. Check the model's class names "
           "against your dataset YAML before training.", flush=True)
 
@@ -110,7 +114,9 @@ def preannotate_dataset(dataset_folder, model, conf=0.25, iou=0.7, max_det=300,
     if hasattr(detector, "task") and detector.task not in (None, "detect"):
         raise ValueError(f"Only object-detection models are supported (got {detector.task!r}).")
     print(f"Model classes: {getattr(detector, 'names', {})}", flush=True)
-    predict_args = {"conf": conf, "iou": iou, "max_det": max_det,
+    # Class-agnostic NMS (default on): one box per object even when the model
+    # scores two classes on it. Per-class NMS would write both boxes as labels.
+    predict_args = {"conf": conf, "iou": iou, "max_det": max_det, "agnostic_nms": agnostic_nms,
                     "imgsz": imgsz, "verbose": False, "stream": True, "save": False}
     if device != "auto":
         predict_args["device"] = device

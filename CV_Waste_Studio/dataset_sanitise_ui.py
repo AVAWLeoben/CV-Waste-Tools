@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 from dataset_sanitiser import load_plan, validate_settings
 
@@ -41,9 +43,11 @@ class DatasetSanitisePanel(ttk.Frame):
         self.batch = tk.StringVar(value="1")
         self.device = tk.StringVar(value="auto")
         self.include_missing = tk.BooleanVar(value=False)
+        self.min_boxes = tk.StringVar(value="1")
         self.status = tk.StringVar(value="Select a dataset and scan to preview any removals.")
         self.columnconfigure(1, weight=1)
-        self.rowconfigure(12, weight=1)
+        self.rowconfigure(12, weight=3)
+        self.rowconfigure(13, weight=1)
         ttk.Label(self, text="Sanitise Datasets", font=("Segoe UI", 12, "bold")).grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 5))
         ttk.Label(self, text="Preview all candidates before making changes. Source files are unchanged during scanning.",
@@ -56,11 +60,11 @@ class DatasetSanitisePanel(ttk.Frame):
         ttk.Entry(self, textvariable=self.source).grid(row=2, column=1, sticky="ew", pady=4)
         ttk.Button(self, text="Browse…", command=self._choose_source).grid(row=2, column=2, padx=(9, 0))
 
-        caption(3, "How to find empty images")
+        caption(3, "How to count boxes")
         methods = ttk.Frame(self)
         methods.grid(row=3, column=1, columnspan=2, sticky="w")
-        ttk.Radiobutton(methods, text="Empty .txt labels", variable=self.method, value="labels").pack(side="left", padx=(0, 18))
-        ttk.Radiobutton(methods, text="Model finds no objects", variable=self.method, value="model").pack(side="left")
+        ttk.Radiobutton(methods, text="Boxes in .txt labels", variable=self.method, value="labels").pack(side="left", padx=(0, 18))
+        ttk.Radiobutton(methods, text="Boxes found by model", variable=self.method, value="model").pack(side="left")
 
         caption(4, "Model (.pt / .engine / .onnx)")
         self.model_entry = ttk.Entry(self, textvariable=self.model)
@@ -82,10 +86,21 @@ class DatasetSanitisePanel(ttk.Frame):
         self.device_combo = ttk.Combobox(controls, values=("auto", "0", "cpu"),
                                          textvariable=self.device, width=6, state="readonly")
         self.device_combo.pack(side="left")
+        caption(6, "Minimum boxes per image")
+        filters = ttk.Frame(self)
+        filters.grid(row=6, column=1, columnspan=2, sticky="w", pady=(4, 10))
+        threshold = ttk.Frame(filters)
+        threshold.pack(side="top", anchor="w")
+        ttk.Label(threshold, text="Remove images with fewer than").pack(side="left", padx=(0, 5))
+        self.min_boxes_spin = ttk.Spinbox(threshold, from_=1, to=10000, increment=1, width=6,
+                                          textvariable=self.min_boxes)
+        self.min_boxes_spin.pack(side="left", padx=(0, 5))
+        ttk.Label(threshold, text="boxes  (1 = remove only empty images)",
+                  foreground="#60718A").pack(side="left")
         self.missing_toggle = ttk.Checkbutton(
-            self, text="Also remove images with missing .txt labels (normally only empty existing .txt files)",
+            filters, text="Also remove images with missing .txt labels (normally only existing .txt files are counted)",
             variable=self.include_missing)
-        self.missing_toggle.grid(row=6, column=1, columnspan=2, sticky="w", pady=(4, 10))
+        self.missing_toggle.pack(side="top", anchor="w", pady=(4, 0))
 
         caption(7, "Output behaviour")
         destinations = ttk.Frame(self)
@@ -118,11 +133,42 @@ class DatasetSanitisePanel(ttk.Frame):
         self.progress.pack(side="right", padx=(12, 0))
         ttk.Label(self, textvariable=self.status, foreground="#405DE6", wraplength=780).grid(
             row=11, column=0, columnspan=3, sticky="w", pady=(0, 5))
+        candidates = ttk.Frame(self)
+        candidates.grid(row=12, column=0, columnspan=3, sticky="nsew", pady=(0, 6))
+        candidates.columnconfigure(0, weight=1)
+        candidates.rowconfigure(1, weight=1)
+        picker = ttk.Frame(candidates)
+        picker.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        self.select_all_btn = ttk.Button(picker, text="Select all", command=lambda: self._select_all(True), state="disabled")
+        self.select_all_btn.pack(side="left")
+        self.select_none_btn = ttk.Button(picker, text="Select none", command=lambda: self._select_all(False), state="disabled")
+        self.select_none_btn.pack(side="left", padx=(8, 0))
+        self.open_image_btn = ttk.Button(picker, text="Open image", command=self._open_focused, state="disabled")
+        self.open_image_btn.pack(side="left", padx=(8, 0))
+        self.selection_text = tk.StringVar(value="Candidates appear here after a scan. Tick the images to remove.")
+        ttk.Label(picker, textvariable=self.selection_text, foreground="#60718A").pack(side="left", padx=(12, 0))
+        self.tree = ttk.Treeview(candidates, columns=("remove", "boxes", "image", "label"),
+                                 show="headings", height=9, selectmode="extended")
+        for column, title, width, stretch, anchor in (("remove", "Remove", 70, False, "center"),
+                                                      ("boxes", "Boxes", 60, False, "center"),
+                                                      ("image", "Image", 380, True, "w"),
+                                                      ("label", "Label", 300, True, "w")):
+            self.tree.heading(column, text=title)
+            self.tree.column(column, width=width, stretch=stretch, anchor=anchor)
+        self.tree.heading("remove", text="Remove", command=self._toggle_all_heading)
+        self.tree.grid(row=1, column=0, sticky="nsew")
+        tree_scroll = ttk.Scrollbar(candidates, orient="vertical", command=self.tree.yview)
+        tree_scroll.grid(row=1, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.bind("<Button-1>", self._tree_click)
+        self.tree.bind("<space>", lambda _e: self._toggle(self.tree.selection()) or "break")
+        self.tree.bind("<Double-1>", self._tree_double_click)
+        self.checked = set()
         results = ttk.Frame(self)
-        results.grid(row=12, column=0, columnspan=3, sticky="nsew")
+        results.grid(row=13, column=0, columnspan=3, sticky="nsew")
         results.columnconfigure(0, weight=1)
         results.rowconfigure(0, weight=1)
-        self.preview = tk.Text(results, height=7, wrap="word", state="disabled",
+        self.preview = tk.Text(results, height=5, wrap="word", state="disabled",
                                font=("Consolas", 9), bg="#F8FAFD", fg="#19263B",
                                highlightthickness=1, highlightbackground="#DAE2EF")
         self.preview.grid(row=0, column=0, sticky="nsew")
@@ -131,7 +177,7 @@ class DatasetSanitisePanel(ttk.Frame):
         self.preview.configure(yscrollcommand=scrollbar.set)
         self._write("Preview will list candidate image/label removals and progress.\n")
         for var in (self.method, self.action, self.source, self.output, self.model,
-                    self.conf, self.imgsz, self.batch, self.device, self.include_missing):
+                    self.conf, self.imgsz, self.batch, self.device, self.include_missing, self.min_boxes):
             var.trace_add("write", self._invalidate)
         self._refresh_method()
         self.method.trace_add("write", lambda *_: self._refresh_method())
@@ -146,6 +192,112 @@ class DatasetSanitisePanel(ttk.Frame):
         self.preview.see("end")
         self.preview.configure(state="disabled")
 
+    # ---- candidate picker -------------------------------------------------
+    def _fill_candidates(self, records):
+        self.tree.delete(*self.tree.get_children())
+        self.checked = set()
+        for index, record in enumerate(records):
+            iid = str(index)
+            boxes = record.get("boxes")
+            self.tree.insert("", "end", iid=iid, values=("\u2611", "" if boxes is None else boxes,
+                                                         record["image"], record["label"] or "(no label)"))
+            self.checked.add(iid)
+        state = "normal" if records else "disabled"
+        for button in (self.select_all_btn, self.select_none_btn, self.open_image_btn):
+            button.configure(state=state)
+        self._update_selection_text()
+
+    def _clear_candidates(self):
+        self.tree.delete(*self.tree.get_children())
+        self.checked = set()
+        for button in (self.select_all_btn, self.select_none_btn, self.open_image_btn):
+            button.configure(state="disabled")
+        self.selection_text.set("Candidates appear here after a scan. Tick the images to remove.")
+
+    def _set_checked(self, iid, value):
+        if value:
+            self.checked.add(iid)
+        else:
+            self.checked.discard(iid)
+        self.tree.set(iid, "remove", "\u2611" if value else "\u2610")
+
+    def _toggle(self, iids):
+        iids = list(iids)
+        if not iids or self.busy:
+            return
+        # Toggle a multi-row selection together: tick all unless all are already ticked.
+        value = not all(iid in self.checked for iid in iids)
+        for iid in iids:
+            self._set_checked(iid, value)
+        self._update_selection_text()
+
+    def _select_all(self, value):
+        if self.busy:
+            return
+        for iid in self.tree.get_children():
+            self._set_checked(iid, value)
+        self._update_selection_text()
+
+    def _toggle_all_heading(self):
+        children = self.tree.get_children()
+        self._select_all(not all(iid in self.checked for iid in children))
+
+    def _tree_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return None
+        if self.tree.identify_column(event.x) != "#1":
+            return None
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            selection = self.tree.selection()
+            self._toggle(selection if iid in selection and len(selection) > 1 else [iid])
+            return "break"
+        return None
+
+    def _tree_double_click(self, event):
+        if self.tree.identify_column(event.x) == "#1":
+            # Tk reports a quick second click as a double-click; treat it as another toggle.
+            return self._tree_click(event) or "break"
+        iid = self.tree.identify_row(event.y)
+        if iid:
+            self._open_image(iid)
+        return "break"
+
+    def _open_focused(self):
+        iid = self.tree.focus() or next(iter(self.tree.selection()), "")
+        if iid:
+            self._open_image(iid)
+
+    def _open_image(self, iid):
+        if not self.summary:
+            return
+        path = Path(self.summary["settings"]["source"]) / self.summary["remove"][int(iid)]["image"]
+        try:
+            if os.name == "nt":
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            else:
+                opener = "open" if sys.platform == "darwin" else "xdg-open"
+                subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            messagebox.showerror("Cannot open image", str(exc), parent=self)
+
+    def selected_images(self):
+        """Relative image paths of the ticked candidates, in preview order."""
+        if not self.summary:
+            return []
+        return [record["image"] for index, record in enumerate(self.summary["remove"])
+                if str(index) in self.checked]
+
+    def _update_selection_text(self):
+        total = len(self.tree.get_children())
+        chosen = len(self.checked)
+        if self.summary is None:
+            return
+        self.selection_text.set(f"{chosen} of {total} ticked for removal. "
+                                "Click \u2611 or press Space to toggle; double-click a row to view.")
+        if not self.busy and self.plan_path is not None:
+            self.apply_btn.configure(state="normal" if chosen else "disabled")
+
     def _invalidate(self, *_):
         if self.busy and self.job and self.job["phase"] == "scan":
             self.changed_during_scan = True
@@ -156,6 +308,7 @@ class DatasetSanitisePanel(ttk.Frame):
             self.summary = None
             self.apply_btn.configure(state="disabled")
             self.preview_btn.configure(state="disabled")
+            self._clear_candidates()
             self.status.set("Settings changed. Scan again before applying changes.")
 
     def _refresh_method(self):
@@ -201,7 +354,8 @@ class DatasetSanitisePanel(ttk.Frame):
         settings = validate_settings({"source": self.source.get(), "method": self.method.get(),
             "action": self.action.get(), "output": self.output.get(), "model": self.model.get(),
             "conf": self.conf.get(), "imgsz": self.imgsz.get(), "batch": self.batch.get(),
-            "device": self.device.get(), "include_missing": self.include_missing.get()})
+            "device": self.device.get(), "include_missing": self.include_missing.get(),
+            "min_boxes": self.min_boxes.get()})
         if settings["method"] == "model":
             architecture = None
             if self.preview_settings and self.preview_settings.get("model") == settings["model"]:
@@ -209,7 +363,7 @@ class DatasetSanitisePanel(ttk.Frame):
             settings["architecture"] = architecture or choose_architecture(settings["model"], self)
         return settings
 
-    def _launch(self, phase, *, settings=None):
+    def _launch(self, phase, *, settings=None, selected=None):
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         job_file = self.logs_dir / f"sanitise_{phase}_{stamp}_settings.json"
@@ -219,6 +373,8 @@ class DatasetSanitisePanel(ttk.Frame):
         job = {"phase": phase, "plan": str(self.plan_path)}
         if settings is not None:
             job["settings"] = settings
+        if selected is not None:
+            job["selected"] = selected
         job_file.write_text(json.dumps(job, indent=2), encoding="utf-8")
         python = str(self.env_python())
         env = dict(self.process_env())
@@ -255,6 +411,7 @@ class DatasetSanitisePanel(ttk.Frame):
             settings = self._settings()
             self.preview_settings = None
             self.summary = None
+            self._clear_candidates()
             self.apply_btn.configure(state="disabled")
             self.preview_btn.configure(state="disabled")
             self._launch("scan", settings=settings)
@@ -274,9 +431,13 @@ class DatasetSanitisePanel(ttk.Frame):
         try:
             with Path(target).open("w", newline="", encoding="utf-8-sig") as out:
                 writer = csv.writer(out)
-                writer.writerow(["image_to_remove", "paired_label_to_remove"])
+                writer.writerow(["image_to_remove", "paired_label_to_remove", "boxes", "ticked"])
+                ticked = set(self.selected_images()) if self.tree.get_children() else None
                 for record in self.summary["remove"]:
-                    writer.writerow([record["image"], record["label"] or ""])
+                    boxes = record.get("boxes")
+                    writer.writerow([record["image"], record["label"] or "",
+                                     "" if boxes is None else boxes,
+                                     "" if ticked is None else ("yes" if record["image"] in ticked else "no")])
             self._write("Candidate list saved: " + target)
         except OSError as exc:
             messagebox.showerror("Cannot save preview", str(exc), parent=self)
@@ -292,7 +453,11 @@ class DatasetSanitisePanel(ttk.Frame):
             if current != self.preview_settings:
                 raise ValueError("Settings changed since preview; scan the dataset again.")
             # Preflight validation and snapshots are checked again by the worker.
-            n = len(self.summary["remove"])
+            selected = self.selected_images()
+            n = len(selected)
+            if not n:
+                messagebox.showinfo("Nothing selected", "Tick at least one image to remove.", parent=self)
+                return
             if current["action"] == "inplace":
                 answer = simpledialog.askstring("Confirm permanent deletion",
                     f"Permanently delete {n} images and any paired labels from:\n\n"
@@ -304,7 +469,7 @@ class DatasetSanitisePanel(ttk.Frame):
                     f"Copy {self.summary['total']-n} retained images to:\n{current['output']}\n\n"
                     f"The original dataset remains unchanged. Continue?", parent=self):
                     return
-            self._launch("apply")
+            self._launch("apply", selected=selected)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Cannot sanitise dataset", str(exc), parent=self)
 
@@ -366,20 +531,19 @@ class DatasetSanitisePanel(ttk.Frame):
             try:
                 self.summary = load_plan(self.plan_path)
                 n = len(self.summary["remove"])
-                self.status.set(f"Preview ready: {n} images to remove, "
-                                f"{self.summary['total'] - n} retained. No files changed.")
-                self._write("\nPREVIEW — first 60 candidates:")
-                for record in self.summary["remove"][:60]:
-                    self._write(" • " + record["image"] + (" + " + record["label"] if record["label"] else " (no label)"))
-                if n > 60:
-                    self._write(f"…and {n-60} more; complete list in {self.plan_path}")
-                self.apply_btn.configure(state="normal")
+                self.status.set(f"Preview ready: {n} candidate images found, "
+                                f"{self.summary['total'] - n} retained. Untick any you want to keep, "
+                                "then press 2. Apply sanitisation. No files changed yet.")
+                self._fill_candidates(self.summary["remove"])
+                self._write(f"PREVIEW: {n} candidates listed above; full plan in {self.plan_path}")
+                self.apply_btn.configure(state="normal" if n else "disabled")
                 self.preview_btn.configure(state="normal")
             except (OSError, ValueError, KeyError) as exc:
                 self.status.set("Preview could not be loaded: " + str(exc))
                 self.plan_path = None
         else:
             self.status.set("Sanitisation complete. See log for destination and summary.")
+            self._clear_candidates()
             self.apply_btn.configure(state="disabled")
             self.preview_btn.configure(state="disabled")
             self.plan_path = None

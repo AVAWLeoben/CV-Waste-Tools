@@ -90,11 +90,11 @@ def validate_settings(settings):
             version, size = str(model.get("version", "11")), str(model.get("size", "n"))
             weights = _build_model_filename(version, size)
             normalized.append({"version": version, "size": size, "label": weights.removesuffix(".pt")})
-    cache = settings.get("cache", "disk")
+    cache = settings.get("cache", "off")
     if cache not in VALID_CACHE:
         raise ValueError("Cache must be off, disk, or ram.")
     workers = _positive_int(settings.get("workers", 8), "Workers", 0)
-    batch = _positive_int(settings.get("batch", 4), "Training batch")
+    batch = _positive_int(settings.get("batch", 16), "Training batch")
     imgsz = _positive_int(settings.get("imgsz", 640), "Image size")
     eval_batch = _positive_int(settings.get("eval_batch", 4), "Test batch")
     patience = validate_patience(settings.get("patience", 100))

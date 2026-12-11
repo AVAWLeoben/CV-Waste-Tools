@@ -13,6 +13,8 @@ import threading
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+import studio_paths
+studio_paths.install_dialog_defaults()
 
 from model_export import validate_export_settings
 from export_environment import (discover_export_environments, make_export_process_env,
@@ -175,7 +177,6 @@ class ModelExportPanel(tk.Frame):
         ttk.Label(body, text="03  Export parameters", font=("Segoe UI", 12, "bold")).grid(
             row=13, column=0, columnspan=3, sticky="w", pady=(0, 7))
         self.imgsz = tk.StringVar(value="640")
-        self.batch = tk.StringVar(value="1")
         self.device = tk.StringVar(value="auto")
         self.precision = tk.StringVar(value="fp32")
         self.dynamic = tk.BooleanVar(value=False)
@@ -188,7 +189,6 @@ class ModelExportPanel(tk.Frame):
         self._row(body, 14, "Image size (H×W or square)", self.imgsz)
         ttk.Label(body, text="Examples: 640, 960, 1088, 640x1088. Ultralytics aligns sizes to the model stride.",
                   style="Muted.TLabel").grid(row=15, column=1, columnspan=2, sticky="w", pady=(0, 5))
-        self._row(body, 16, "Inference batch", self.batch)
         ttk.Label(body, text="Precision").grid(row=17, column=0, sticky="w", pady=4)
         self.precision_combo = ttk.Combobox(body, textvariable=self.precision, state="readonly",
                                             values=("fp32", "fp16", "int8"), width=16)
@@ -207,6 +207,7 @@ class ModelExportPanel(tk.Frame):
         self.nms_check = ttk.Checkbutton(flags, text="Embed NMS", variable=self.nms)
         self.nms_check.pack(side="left")
         self.model.trace_add("write", self._adapt_model_architecture)
+        self.model.trace_add("write", self._fill_imgsz_from_checkpoint)
         self._row(body, 20, "ONNX opset (optional)", self.opset)
         self.workspace_row = ttk.Frame(body)
         self.workspace_row.grid(row=21, column=0, columnspan=3, sticky="ew", pady=2)
@@ -214,13 +215,17 @@ class ModelExportPanel(tk.Frame):
         self.workspace_entry = ttk.Entry(self.workspace_row, textvariable=self.workspace, width=16)
         self.workspace_entry.pack(side="left", padx=(11, 4))
         ttk.Label(self.workspace_row, text="Blank = TensorRT auto", style="Muted.TLabel").pack(side="left", padx=12)
-        self._row(body, 22, "INT8 calibration data.yaml", self.data,
+        # INT8 calibration fields: shown only while int8 precision is selected.
+        self.int8_widgets = []
+        self.int8_widgets += self._row(body, 22, "INT8 calibration data.yaml", self.data,
                   lambda: self._choose_file(self.data, "Choose representative calibration data.yaml",
                                             [("Dataset YAML", "*.yaml *.yml")]))
-        self._row(body, 23, "INT8 calibration fraction", self.fraction)
+        self.int8_widgets += self._row(body, 23, "INT8 calibration fraction", self.fraction)
         self.calibration_note = ttk.Label(body, text="INT8 requires representative images; avoid unrelated default datasets.",
                                           style="Muted.TLabel")
         self.calibration_note.grid(row=24, column=1, columnspan=2, sticky="w", pady=(2, 5))
+        self.int8_widgets.append(self.calibration_note)
+        self.precision.trace_add("write", self._update_int8_fields)
         self._format_changed()
         self.refresh_environments(initial=True)
 
@@ -250,10 +255,22 @@ class ModelExportPanel(tk.Frame):
         self.log_text.config(yscrollcommand=bar.set)
 
     def _row(self, parent, row, caption, var, browse=None):
-        ttk.Label(parent, text=caption).grid(row=row, column=0, sticky="w", padx=(0, 15), pady=4)
-        ttk.Entry(parent, textvariable=var, width=44).grid(row=row, column=1, sticky="ew", pady=4)
+        widgets = [ttk.Label(parent, text=caption), ttk.Entry(parent, textvariable=var, width=44)]
+        widgets[0].grid(row=row, column=0, sticky="w", padx=(0, 15), pady=4)
+        widgets[1].grid(row=row, column=1, sticky="ew", pady=4)
         if browse:
-            ttk.Button(parent, text="Browse…", command=browse).grid(row=row, column=2, padx=(10, 0), pady=4)
+            widgets.append(ttk.Button(parent, text="Browse…", command=browse))
+            widgets[2].grid(row=row, column=2, padx=(10, 0), pady=4)
+        return widgets
+
+    def _update_int8_fields(self, *_):
+        """Show the calibration fields for int8 only; fp32/fp16 do not use them."""
+        show = self.precision.get() == "int8"
+        for widget in getattr(self, "int8_widgets", ()):
+            if show:
+                widget.grid()
+            else:
+                widget.grid_remove()
 
     def _choose_file(self, variable, title, types):
         selected = filedialog.askopenfilename(parent=self, title=title, filetypes=types)
@@ -270,6 +287,20 @@ class ModelExportPanel(tk.Frame):
         rt = identify_architecture(self.model.get()) == RTDETR
         if rt: self.nms.set(False)
         self.nms_check.configure(state="disabled" if rt or self.fmt.get() == "litert" else "normal")
+
+    @staticmethod
+    def _size_text(size):
+        return str(size) if isinstance(size, int) else "x".join(map(str, size))
+
+    def _fill_imgsz_from_checkpoint(self, *_):
+        """Use the training image size of the chosen .pt, like model.export() does."""
+        from model_architecture import checkpoint_imgsz
+        size = checkpoint_imgsz(self.model.get())
+        if size is None:
+            return
+        self.imgsz.set(self._size_text(size))
+        if hasattr(self, "log_text"):
+            self._append(f"Image size set to {self._size_text(size)} from the checkpoint's training settings.")
 
     def _format_changed(self):
         fmt = self.fmt.get()
@@ -297,6 +328,7 @@ class ModelExportPanel(tk.Frame):
         # immediately; a capability probe may have reported ONNX before the
         # operator subsequently selected TensorRT Engine.
         self._update_target_status()
+        self._update_int8_fields()
 
     def _update_target_status(self):
         """Keep the visible target and Export button synced with the radio selection."""
@@ -696,7 +728,8 @@ class ModelExportPanel(tk.Frame):
             "model": self.model.get(), "output": self.output.get(),
             "model_name": self.model_name.get(),
             "format": self.fmt.get(), "imgsz": self.imgsz.get(),
-            "batch": self.batch.get(), "device": self.device.get(),
+            "batch": 1,  # Deployed models always receive one frame per call.
+            "device": self.device.get(),
             "precision": self.precision.get(), "dynamic": self.dynamic.get(),
             "simplify": self.simplify.get(), "nms": self.nms.get(),
             "opset": self.opset.get(), "workspace": self.workspace.get(),
@@ -720,6 +753,14 @@ class ModelExportPanel(tk.Frame):
                 values["nms"] = False
         except (ValueError, OSError) as exc:
             messagebox.showerror("Invalid export settings", str(exc), parent=self)
+            return
+        from model_architecture import checkpoint_imgsz
+        trained = checkpoint_imgsz(values["model"])
+        if trained is not None and trained != values["imgsz"] and not messagebox.askyesno(
+                "Image size differs from training",
+                f"This model was trained at {self._size_text(trained)}, but the export is set to "
+                f"{self._size_text(values['imgsz'])}.\n\nA different size usually lowers accuracy. "
+                "Export at the size in the form anyway?", parent=self, default="no"):
             return
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
