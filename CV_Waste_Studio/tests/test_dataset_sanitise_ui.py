@@ -54,6 +54,33 @@ class SanitiseUITests(unittest.TestCase):
         self.assertTrue((self.source/'images/a.jpg').exists())
         self.assertFalse(self.calls)
 
+    def test_scan_opens_review_window_and_tab_stays_compact(self):
+        notebook = next(w for w in self.form.winfo_children() if isinstance(w, ttk.Notebook))
+        notebook.select(3)
+        self.panel.start_scan()
+        deadline = time.monotonic() + 5
+        while self.panel.busy and time.monotonic() < deadline:
+            self.root.update()
+            self.panel.poll()
+            time.sleep(0.02)
+        self.panel.poll()
+        self.root.update()
+        win = self.panel.review_win
+        self.assertIsNotNone(win)
+        self.assertIsInstance(win, tk.Toplevel)
+        self.assertNotEqual(win.winfo_toplevel(), self.root)
+        self.assertEqual(self.panel.tree.winfo_toplevel(), win)
+        self.assertEqual(len(self.panel.tree.get_children()), 1)
+        self.assertGreater(self.panel.tree.winfo_height(), 300)
+        # Closing keeps the preview; the main tab can reopen it.
+        self.panel._close_review()
+        self.assertIsNone(self.panel.review_win)
+        self.assertEqual(str(self.panel.review_btn['state']), 'normal')
+        self.assertEqual(str(self.panel.apply_btn['state']), 'normal')
+        self.panel.review_btn.invoke()
+        self.root.update()
+        self.assertIsNotNone(self.panel.review_win)
+
     def test_changed_settings_invalidate_preview(self):
         self.panel.preview_settings = self.panel._settings()
         self.panel.summary = {'remove': [], 'total': 1}

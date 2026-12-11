@@ -134,7 +134,7 @@ class SelectionUITests(unittest.TestCase):
         self.assertFalse((self.source / 'images/a.jpg').exists())
         self.assertTrue((self.source / 'images/b.jpg').exists())
         self.assertTrue((self.source / 'images/c.jpg').exists())
-        self.assertEqual(self.panel.tree.get_children(), ())
+        self.assertIsNone(self.panel.review_win)
 
     def test_click_on_remove_column_toggles(self):
         self.scan()
@@ -153,15 +153,57 @@ class SelectionUITests(unittest.TestCase):
         self.panel.select_none_btn.invoke()
         self.assertEqual(self.panel.selected_images(), [])
         self.assertEqual(str(self.panel.apply_btn['state']), 'disabled')
+        self.assertEqual(str(self.panel.review_apply_btn['state']), 'disabled')
         self.panel.select_all_btn.invoke()
         self.assertEqual(len(self.panel.selected_images()), 3)
         self.assertEqual(str(self.panel.apply_btn['state']), 'normal')
+        self.assertEqual(str(self.panel.review_apply_btn['state']), 'normal')
+
+    def test_ticks_survive_closing_and_reopening_window(self):
+        self.scan()
+        self.panel._toggle(['1'])
+        self.panel._close_review()
+        self.panel.open_review()
+        self.root.update()
+        self.assertEqual(self.panel.tree.set('1', 'remove'), '\u2610')
+        self.assertEqual(self.panel.tree.set('0', 'remove'), '\u2611')
+        self.assertEqual(self.panel.selected_images(), ['images/a.jpg', 'images/c.jpg'])
+
+    def test_apply_button_in_review_window_uses_ticks(self):
+        self.scan()
+        self.panel._toggle(['0'])
+        with patch('dataset_sanitise_ui.simpledialog.askstring', return_value='DELETE') as ask:
+            self.panel.review_apply_btn.invoke()
+        self.assertIs(ask.call_args[1]['parent'], self.panel.review_win)
+        self.wait()
+        self.assertTrue((self.source / 'images/a.jpg').exists())
+        self.assertFalse((self.source / 'images/b.jpg').exists())
+        self.assertFalse((self.source / 'images/c.jpg').exists())
 
     def test_settings_change_clears_list(self):
         self.scan()
         self.panel.min_boxes.set('5')
-        self.assertEqual(self.panel.tree.get_children(), ())
+        self.assertIsNone(self.panel.review_win)
+        self.assertEqual(str(self.panel.review_btn['state']), 'disabled')
         self.assertEqual(str(self.panel.apply_btn['state']), 'disabled')
+
+    def test_model_settings_hidden_for_label_counting(self):
+        self.panel.method.set('labels')
+        self.root.update()
+        for widget in self.panel.model_rows:
+            self.assertFalse(widget.winfo_ismapped())
+        self.panel.method.set('model')
+        self.root.update()
+        for widget in self.panel.model_rows:
+            self.assertTrue(widget.winfo_ismapped())
+        self.assertEqual(int(self.panel.model_entry.grid_info()['row']), 4)
+        self.panel.method.set('labels')
+        self.root.update()
+        self.assertFalse(self.panel.model_entry.winfo_ismapped())
+        self.assertTrue(self.panel.missing_toggle.winfo_ismapped())
+        self.panel.method.set('model')
+        self.root.update()
+        self.assertFalse(self.panel.missing_toggle.winfo_ismapped())
 
     def test_csv_records_ticked_state(self):
         self.scan()

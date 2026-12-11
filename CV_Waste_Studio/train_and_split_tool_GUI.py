@@ -67,6 +67,7 @@ from augmentation_options import validate_augmentation, edit_augmentation
 from training_hyperparameters import (edit_hyperparameters, validate_hyperparameters,
                                       summary as hyperparameter_summary, KEYS as HYPERPARAMETER_KEYS)
 from training_yaml_import import parse_training_yaml, validate_training_overrides, validate_patience
+import best_model_metric
 
 
 def _validate_cls_weight(value):
@@ -1646,6 +1647,40 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Label(train_tab, textvariable=hyperparameter_text, wraplength=600).grid(
         row=22, column=1, columnspan=2, sticky="w", padx=(8, 0))
 
+    # Extra best_<metric>.pt files; Ultralytics best.pt and early stopping stay stock.
+    def best_metric_class_names():
+        """Class names from the chosen dataset, for the class list (best effort)."""
+        try:
+            import yaml
+            if operation.get() == "train_existing" and existing_yaml.get().strip():
+                info = resolve_existing_dataset_yaml(existing_yaml.get())
+                data = yaml.safe_load(Path(info["yaml"]).read_text(encoding="utf-8-sig")) or {}
+                names = data.get("names")
+                return dict(enumerate(names)) if isinstance(names, list) else {int(k): v for k, v in (names or {}).items()}
+            if class_names.get().strip():
+                return dict(enumerate(n.strip() for n in class_names.get().split(",")))
+            for source in sources:
+                found = _autosplit_read_names(Path(source))
+                if found:
+                    return found
+        except Exception:
+            return None
+        return None
+
+    extra_best = []
+    extra_best_text = tk.StringVar(value=best_model_metric.summary_text([]))
+
+    def apply_extra_best(values):
+        extra_best[:] = values
+        extra_best_text.set(best_model_metric.summary_text(values, best_metric_class_names()))
+    ttk.Button(train_tab, text="Extra best checkpoints…", command=lambda: best_model_metric.edit_extra_metrics(
+        root, extra_best, apply_extra_best, best_metric_class_names)).grid(row=23, column=0, sticky="w", pady=(6, 6))
+    ttk.Label(train_tab, textvariable=extra_best_text, wraplength=600).grid(
+        row=23, column=1, columnspan=2, sticky="w", padx=(8, 0))
+
+    def chosen_best_metric():
+        return best_model_metric.validate_best_metrics(extra_best, best_metric_class_names())
+
     def _training_yaml_preview(info):
         """Inspect the exact imported settings before altering the form."""
         import json
@@ -1960,6 +1995,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                 chosen_hp = validate_hyperparameters(hyperparameters)
                 selected_cls_weight = 0.5 if architecture == RTDETR else _validate_cls_weight(
                     chosen_hp.pop("cls", 0.5))
+                selected_best_metric = chosen_best_metric()
                 if n_batch <= 0 or n_imgsz <= 0:
                     raise ValueError("Batch and image size must be positive integers.")
                 duration_text = duration.get().strip().replace(",", ".")
@@ -1990,6 +2026,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     "auto_install_cuda": cuda_install.get(),
                     "project": project_path, "run_name": run_name.get().strip() or "train",
                     "compact_progress": compact_progress.get(),
+                    "extra_best_metrics": selected_best_metric,
                 })
             if mode != "train_existing":
                 existing = [str(out / p) for p in ("train.txt", "val.txt", "test.txt", "autosplit_data.yaml")
@@ -2056,7 +2093,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     return chosen_settings or None
 
 
-def _train_with_compact_progress(model, train_args, compact_progress=True):
+def _train_with_compact_progress(model, train_args, compact_progress=True, extra_callbacks=()):
     """Run native Ultralytics training, reporting throttled per-batch progress.
 
     Compact mode suppresses only the console tqdm bars. Ultralytics performs
@@ -2120,7 +2157,7 @@ def _train_with_compact_progress(model, train_args, compact_progress=True):
         if hasattr(model, "add_callback"):
             callbacks = (("on_train_epoch_start", epoch_start),
                          ("on_train_batch_end", batch_end),
-                         ("on_fit_epoch_end", epoch_summary))
+                         ("on_fit_epoch_end", epoch_summary)) + tuple(extra_callbacks)
             for event, callback in callbacks:
                 model.add_callback(event, callback)
             if hasattr(model, "callbacks") and isinstance(model.callbacks, dict):
@@ -2155,7 +2192,7 @@ def autosplit_and_train_model(
     project=None, run_name="train", compact_progress=True, cls_weight=0.5,
     existing_data_yaml=None, cache="off", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
-    training_overrides=None, architecture=None, patience=None,
+    training_overrides=None, architecture=None, patience=None, extra_best_metrics=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2261,6 +2298,7 @@ def autosplit_and_train_model(
                              f"The lists remain at {split_result['output_dir']}")
 
     names = config.get("names", {})
+    extra_best_metrics = best_model_metric.validate_best_metrics(extra_best_metrics, names or None)
     if isinstance(names, (dict, list)) and names and all(
             str(n).startswith("class_") for n in (
                 names.values() if isinstance(names, dict) else names)):
@@ -2325,7 +2363,13 @@ def autosplit_and_train_model(
         if type(getattr(training_model, "model", None)).__name__ == "RTDETRDetectionModel":
             architecture = "RT-DETR"
         kwargs = training_arguments(kwargs, architecture)
-        trained = _train_with_compact_progress(training_model, kwargs, compact_progress)
+        extra_callbacks = ()
+        if extra_best_metrics:
+            tracker = best_model_metric.ExtraBestCheckpoints(extra_best_metrics, names)
+            extra_callbacks = tracker.callbacks()
+            print("Extra best checkpoints (best.pt itself is unchanged): " + ", ".join(tracker.names), flush=True)
+        trained = _train_with_compact_progress(training_model, kwargs, compact_progress,
+                                               extra_callbacks=extra_callbacks)
         run_dir = getattr(getattr(training_model, "trainer", None), "save_dir", None)
         if run_dir is not None:
             from training_log import format_training_run_dir
