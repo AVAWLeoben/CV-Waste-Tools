@@ -10,6 +10,11 @@ import json
 import math
 from pathlib import Path
 from model_architecture import identify_architecture, normalize_architecture, RTDETR, RTDETR_UNUSED_TRAIN, load_model, training_arguments
+import ultralytics_defaults
+
+# Ultralytics default of close_mosaic (installed default.yaml, else 10). The
+# HPT window shows it in the "Close mosaic" field.
+CLOSE_MOSAIC_DEFAULT = ultralytics_defaults.default('close_mosaic', 10)
 
 # Suggested starting intervals, NOT hard limits. Both native and Ray/Optuna
 # modes must accept user-defined ranges outside these presets when meaningful.
@@ -103,6 +108,26 @@ def _int(value, label, low=0, high=100000):
     return number
 
 
+def fixed_close_mosaic(value):
+    """close_mosaic to fix for every trial, or None for the Ultralytics default.
+
+    The field always shows a number. The default value (10) means the same as
+    a blank field: it is not passed, so it does not block a search space that
+    tunes close_mosaic, and old saved runs without the key still match.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    number = _int(value, 'Close mosaic (close_mosaic) epochs', 0, 1000)
+    return None if number == CLOSE_MOSAIC_DEFAULT else number
+
+
+def _saved_close_mosaic(value):
+    try:
+        return fixed_close_mosaic(value)
+    except ValueError:
+        return value
+
+
 def validate_settings(config):
     """Validate before launching a subprocess; do not touch source splits."""
     if not isinstance(config, dict):
@@ -149,6 +174,17 @@ def validate_settings(config):
     if architecture == RTDETR:
         space = {k: v for k, v in (space or RANGES).items() if k not in RTDETR_UNUSED_TRAIN}
         if not space: raise ValueError("Select at least one RT-DETR-compatible tuning parameter.")
+    # Fixed close_mosaic for every trial. Blank or the Ultralytics default
+    # (10) = not fixed: the trials use the default, or tune it when it is in
+    # the search space.
+    close_mosaic = fixed_close_mosaic(config.get('close_mosaic'))
+    if close_mosaic is not None:
+        if space is None:
+            raise ValueError('Full native space tunes close_mosaic itself. Set the Close mosaic '
+                             f'field to the default ({CLOSE_MOSAIC_DEFAULT}), or select a preset / custom parameters.')
+        if 'close_mosaic' in space:
+            raise ValueError('close_mosaic is ticked in the search space. Set the Close mosaic '
+                             f'field to the default ({CLOSE_MOSAIC_DEFAULT}), or untick close_mosaic.')
     engine = str(config.get('engine', 'native')).strip().lower()
     if engine not in ('native', 'ray'):
         raise ValueError('Tuning mode must be native or ray.')
@@ -187,6 +223,8 @@ def validate_settings(config):
                     value, old_value = str(value), str(old_value)
                 if value != old_value:
                     raise ValueError(f'Resume cannot change {field}; start a new refinement run instead.')
+        if saved is not None and _saved_close_mosaic(saved.get('close_mosaic')) != close_mosaic:
+            raise ValueError('Resume cannot change close_mosaic; start a new refinement run instead.')
         if engine == 'ray' and 'iterations' in saved and trials != int(saved['iterations']):
             raise ValueError('Ray restores unfinished trials only. To request additional trials, start a new refinement run.')
     return {
@@ -195,7 +233,8 @@ def validate_settings(config):
         'imgsz': imgsz, 'workers': workers, 'cache': cache,
         'optimizer': optimizer, 'device': _normalize_device_choice(config.get('device', 'auto')),
         'space': space, 'resume': resume, 'engine': engine,
-        'grace_period': grace_period, **({'architecture': architecture} if config.get('architecture') or architecture == RTDETR else {}),
+        'grace_period': grace_period, **({'close_mosaic': close_mosaic} if close_mosaic is not None else {}),
+        **({'architecture': architecture} if config.get('architecture') or architecture == RTDETR else {}),
     }
 
 
@@ -211,6 +250,8 @@ def tune_arguments(settings, run_name):
          'save': True, 'val': True, 'device': settings['device']}
     if settings['space'] is not None:
         d['space'] = settings['space']
+    if settings.get('close_mosaic') is not None:
+        d['close_mosaic'] = settings['close_mosaic']
     if settings.get('engine') == 'ray':
         if not settings['resume']:
             d.pop('resume', None)

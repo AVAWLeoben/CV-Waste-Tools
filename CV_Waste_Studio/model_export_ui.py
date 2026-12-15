@@ -182,8 +182,9 @@ class ModelExportPanel(tk.Frame):
         self.dynamic = tk.BooleanVar(value=False)
         self.simplify = tk.BooleanVar(value=True)
         self.nms = tk.BooleanVar(value=False)
-        self.opset = tk.StringVar()
-        self.workspace = tk.StringVar()
+        # Ultralytics default for both is null: it picks the value itself.
+        self.opset = tk.StringVar(value="auto")
+        self.workspace = tk.StringVar(value="auto")
         self.data = tk.StringVar()
         self.fraction = tk.StringVar(value="1.0")
         self._row(body, 14, "Image size (H×W or square)", self.imgsz)
@@ -208,13 +209,15 @@ class ModelExportPanel(tk.Frame):
         self.nms_check.pack(side="left")
         self.model.trace_add("write", self._adapt_model_architecture)
         self.model.trace_add("write", self._fill_imgsz_from_checkpoint)
-        self._row(body, 20, "ONNX opset (optional)", self.opset)
+        self._row(body, 20, "ONNX opset", self.opset)
+        ttk.Label(body, text="auto = Ultralytics picks it (default)",
+                  style="Muted.TLabel").grid(row=20, column=2, sticky="w", padx=(10, 0))
         self.workspace_row = ttk.Frame(body)
         self.workspace_row.grid(row=21, column=0, columnspan=3, sticky="ew", pady=2)
         ttk.Label(self.workspace_row, text="TensorRT workspace (GiB)", width=27).pack(side="left")
         self.workspace_entry = ttk.Entry(self.workspace_row, textvariable=self.workspace, width=16)
         self.workspace_entry.pack(side="left", padx=(11, 4))
-        ttk.Label(self.workspace_row, text="Blank = TensorRT auto", style="Muted.TLabel").pack(side="left", padx=12)
+        ttk.Label(self.workspace_row, text="auto = TensorRT picks it (default)", style="Muted.TLabel").pack(side="left", padx=12)
         # INT8 calibration fields: shown only while int8 precision is selected.
         self.int8_widgets = []
         self.int8_widgets += self._row(body, 22, "INT8 calibration data.yaml", self.data,
@@ -308,7 +311,7 @@ class ModelExportPanel(tk.Frame):
             allowed = ("fp32", "int8")
             self.dynamic.set(False)
             self.nms.set(False)
-            self.opset.set("")
+            self.opset.set("auto")
             self.device.set("cpu")
         else:
             allowed = ("fp32", "fp16", "int8")

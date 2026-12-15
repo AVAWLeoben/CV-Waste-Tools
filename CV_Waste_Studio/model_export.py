@@ -304,12 +304,12 @@ def validate_export_settings(data, capabilities=None):
     fraction = float(config.get("fraction", 1.0))
     if not math.isfinite(fraction) or not (0 < fraction <= 1):
         raise ValueError("Calibration fraction must be greater than 0 and no more than 1.")
-    opset = str(config.get("opset", "")).strip()
+    opset = _auto_or_text(config.get("opset"))
     if opset:
         opset = _positive_int(opset, "ONNX opset")
         if fmt == "litert":
             raise ValueError("ONNX opset does not apply to LiteRT exports.")
-    workspace = str(config.get("workspace", "")).strip()
+    workspace = _auto_or_text(config.get("workspace"))
     if workspace:
         try:
             workspace = float(workspace)
@@ -337,6 +337,19 @@ def validate_export_settings(data, capabilities=None):
         "wsl_distribution": str(config.get("wsl_distribution", "")).strip(),
         "export_python": str(config.get("export_python", "")).strip(),
     }
+
+
+AUTO = "auto"
+
+
+def _auto_or_text(value):
+    """Field text, or "" for the Ultralytics default (null in default.yaml).
+
+    The export window shows "auto" in the ONNX opset and TensorRT workspace
+    fields; "auto" and a blank field both mean: let Ultralytics choose.
+    """
+    text = "" if value is None else str(value).strip()
+    return "" if text.lower() == AUTO else text
 
 
 def build_export_kwargs(config, supports_quantize=True):

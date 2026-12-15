@@ -7,6 +7,8 @@ like a plain Ultralytics script.
 """
 import math
 
+import ultralytics_defaults
+
 OPTIMIZERS = ("auto", "SGD", "MuSGD", "AdamW", "Adam", "Adamax", "NAdam", "RAdam", "RMSprop")
 
 # key: (label, minimum, maximum, spin increment, Ultralytics default, help)
@@ -28,6 +30,10 @@ FIELDS = {
     'cls_pw': ('Class balancing power (cls_pw)', 0.0, 1.0, 0.1, 0.0,
                'Weights rare classes up by inverse class frequency. 0 = off, 0.5 = moderate, 1 = full.'),
 }
+# The defaults of the installed Ultralytics (cfg/default.yaml) replace the
+# built-in values above when they are found.
+FIELDS = {key: spec[:4] + (ultralytics_defaults.default(key, spec[4]),) + spec[5:]
+          for key, spec in FIELDS.items()}
 GROUPS = (
     ('Optimizer and learning rate', ('optimizer', 'lr0', 'lrf', 'cos_lr', 'momentum', 'weight_decay')),
     ('Warmup', ('warmup_epochs', 'warmup_momentum', 'warmup_bias_lr')),
@@ -109,7 +115,9 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
     frame.columnconfigure(0, weight=1)
     ttk.Label(frame, text='Training hyperparameters', font=('', 14, 'bold')).grid(row=0, column=0, sticky='w')
     ttk.Label(frame, text='Fields show the Ultralytics defaults. Only values you change are '
-                          'passed to training. Changes apply only after clicking Apply.',
+                          'passed to training. Changes apply only after clicking Apply.\n'
+                          'Close mosaic (close_mosaic) and other augmentation settings are in '
+                          'the "Augmentation / close mosaic…" window.',
               wraplength=560).grid(row=0 + 1, column=0, sticky='w', pady=(4, 10))
     variables = {}
     widgets = {}
@@ -140,12 +148,15 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
             else:
                 label, low, high, increment, default, hint = FIELDS[key]
                 value = current.get(key, default)
-                var = tk.StringVar(value=f'{value:g}' if isinstance(value, (int, float)) else str(value))
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    value = default
+                var = tk.StringVar(value=ultralytics_defaults.number_text(value))
                 ttk.Label(box, text=label).grid(row=line, column=0, sticky='w', pady=4)
                 widgets[key] = ttk.Spinbox(box, from_=low, to=high, increment=increment,
                                            textvariable=var, width=12)
                 widgets[key].grid(row=line, column=1, sticky='w', padx=(12, 0), pady=4)
-                ttk.Label(box, text=f'default {default:g}' + (f' · {hint}' if hint else ''),
+                ttk.Label(box, text=f'default {ultralytics_defaults.number_text(default)}'
+                          + (f' · {hint}' if hint else ''),
                           foreground='#555555', wraplength=330).grid(row=line, column=2, sticky='w', padx=(12, 0))
             variables[key] = var
         if keys == GROUPS[2][1] and rtdetr:
@@ -163,7 +174,7 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
 
     def reset():
         for key, var in variables.items():
-            var.set('auto' if key == 'optimizer' else False if key == 'cos_lr' else f'{FIELDS[key][4]:g}')
+            var.set('auto' if key == 'optimizer' else False if key == 'cos_lr' else ultralytics_defaults.number_text(FIELDS[key][4]))
 
     def apply():
         try:
@@ -180,5 +191,6 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
     ttk.Button(buttons, text='Cancel', command=dialog.destroy).pack(side='right')
     ttk.Button(buttons, text='Apply', command=apply).pack(side='right', padx=8)
     dialog.bind('<Escape>', lambda _: dialog.destroy())
+    dialog.variables = variables  # read by the tests
     dialog.grab_set()
     return dialog

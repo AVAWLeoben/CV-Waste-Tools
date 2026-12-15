@@ -162,6 +162,7 @@ class DatasetSanitisePanel(ttk.Frame):
         self.checked = set()
         self.candidates_loaded = False
         self.review_win = None
+        self.preview_win = None
         self.tree = None
         self.select_all_btn = self.select_none_btn = self.open_image_btn = None
         self.review_apply_btn = None
@@ -239,7 +240,9 @@ class DatasetSanitisePanel(ttk.Frame):
         self.select_all_btn.pack(side="left")
         self.select_none_btn = ttk.Button(picker, text="Select none", command=lambda: self._select_all(False))
         self.select_none_btn.pack(side="left", padx=(8, 0))
-        self.open_image_btn = ttk.Button(picker, text="Open image", command=self._open_focused)
+        overlap_mode = self.summary["settings"].get("method") == "overlap"
+        self.open_image_btn = ttk.Button(picker, text="Show boxes" if overlap_mode else "Open image",
+                                         command=self._open_focused)
         self.open_image_btn.pack(side="left", padx=(8, 0))
         ttk.Button(picker, text="Open label", command=lambda: self._open_focused(label=True)).pack(
             side="left", padx=(8, 0))
@@ -285,6 +288,9 @@ class DatasetSanitisePanel(ttk.Frame):
         tree.focus_set()
 
     def _close_review(self):
+        preview, self.preview_win = self.preview_win, None
+        if preview is not None and preview.winfo_exists():
+            preview.destroy()
         win, self.review_win = self.review_win, None
         self.tree = None
         self.select_all_btn = self.select_none_btn = self.open_image_btn = None
@@ -357,6 +363,8 @@ class DatasetSanitisePanel(ttk.Frame):
         record = self.summary["remove"][int(iid)]
         if label and not record["label"]:
             return
+        if not label and self.summary["settings"].get("method") == "overlap":
+            return self._preview_overlap(int(iid))
         path = Path(self.summary["settings"]["source"]) / (record["label"] if label else record["image"])
         try:
             if os.name == "nt":
@@ -366,6 +374,24 @@ class DatasetSanitisePanel(ttk.Frame):
                 subprocess.Popen([opener, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as exc:
             messagebox.showerror("Cannot open image", str(exc), parent=self.review_win or self)
+
+    def _preview_overlap(self, index):
+        """Show the image with its boxes, the overlapping pair highlighted."""
+        from overlap_preview import OverlapPreview
+        if self.preview_win is not None and self.preview_win.winfo_exists():
+            self.preview_win.show(index)
+            self.preview_win.lift()
+            return self.preview_win
+
+        def follow(i):
+            if self.tree is not None and self.tree.exists(str(i)):
+                self.tree.selection_set(str(i))
+                self.tree.focus(str(i))
+                self.tree.see(str(i))
+        self.preview_win = OverlapPreview(self._dialog_parent(), self.summary["settings"]["source"],
+                                          self.summary["remove"], index,
+                                          class_names=self.summary.get("class_names"), on_show=follow)
+        return self.preview_win
 
     def _dialog_parent(self):
         """Keep dialogs on top of the review window when it is open."""

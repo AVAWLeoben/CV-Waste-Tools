@@ -10,6 +10,7 @@ lists every file with its epoch and score, and which files hold the same epoch.
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 ULTRALYTICS = "map50-95"  # what Ultralytics best.pt already uses
@@ -189,7 +190,6 @@ def validate_best_metrics(items, class_names=None):
 
 
 def _safe(text):
-    import re
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", str(text)).strip("-.")
     return cleaned or "class"
 
@@ -212,6 +212,31 @@ def summary_text(items, class_names=None):
     if not items:
         return "None (only Ultralytics best.pt)"
     return ", ".join(file_name(s, class_names) for s in items)
+
+
+_SAVED_LINE = re.compile(r"Extra best \| epoch=(\d+) \| (best_[^\s|]+\.pt) saved, "
+                         r"score=(-?\d+(?:\.\d+)?)")
+
+
+def saved_line(epoch, name, value, details=None):
+    """Log line written when best_<metric>.pt gets a new epoch (also read by the live graphs)."""
+    details = details or {}
+    extra = ""
+    if "conf" in details:
+        extra = (f" (conf={details['conf']:.3f} precision={details['precision']:.3f}"
+                 f" recall={details['recall']:.3f})")
+    return f"Extra best | epoch={epoch} | {name} saved, score={value:.4f}{extra}"
+
+
+def parse_saved_line(line):
+    """Return (epoch, file name, score) from a saved_line() log line, else None."""
+    match = _SAVED_LINE.search(str(line))
+    if match is None:
+        return None
+    epoch = int(match.group(1))
+    if epoch < 1:
+        return None
+    return epoch, match.group(2), float(match.group(3))
 
 
 class ExtraBestCheckpoints:
@@ -257,11 +282,7 @@ class ExtraBestCheckpoints:
             if previous is None or value > previous[0]:
                 self.best[name] = (value, epoch, details)
                 shutil.copyfile(last, last.parent / name)
-                extra = ""
-                if "conf" in details:
-                    extra = (f" (conf={details['conf']:.3f} precision={details['precision']:.3f}"
-                             f" recall={details['recall']:.3f})")
-                print(f"Extra best | epoch={epoch} | {name} saved, score={value:.4f}{extra}", flush=True)
+                print(saved_line(epoch, name, value, details), flush=True)
 
     def on_train_end(self, trainer):
         if self.weights_dir is None:

@@ -22,7 +22,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from studio_branding import apply_window_icon, set_windows_app_id, sidebar_icon
-from training_charts import LiveMetricsGraph
+from training_charts import ClassMetricsTable, LiveMetricsGraph, SeriesMenu
 from training_log import BestEpochTracker
 from training_results import TrainingResultsPanel
 from studio_single_instance import (another_instance_running, claim_gui_instance,
@@ -62,6 +62,23 @@ def _same_executable(a, b):
         return os.path.samefile(a, b)
     except (OSError, ValueError):
         return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+
+def _mark_best_epoch(graph, name, epoch):
+    """Show the current best epoch of best.pt or best_<metric>.pt on the live charts."""
+    mark = getattr(graph, "mark_best", None)
+    if mark is not None:
+        mark(name, epoch)
+
+def _show_class_metrics(view, latest, best=None):
+    """Put the per-class values of the latest and the best.pt epoch in the table."""
+    table = getattr(view, "class_table", None)
+    if table is None or not latest.get("classes"):
+        return
+    table.update_events(latest, best)
+    if not table.winfo_manager():
+        table.pack(fill="x", pady=(0, 5), after=view.best_epoch_banner)
 
 
 class Studio:
@@ -270,6 +287,8 @@ class Studio:
             tk.Label(self.best_epoch_banner, textvariable=variable, bg="#F0F5FF",
                      fg=color, font=font, anchor="w").pack(fill="x", padx=11, pady=1)
         self._refresh_best_epoch()
+        # Per-class values (any number of classes); packed after the first validation.
+        self.class_table = ClassMetricsTable(self.metric_frame, background=SURFACE)
         self.progress_head = tk.Frame(self.metric_frame, bg=SURFACE)
         self.progress_head.pack(fill="x", pady=(7, 3))
         tk.Label(self.progress_head, text="ITERATION PROGRESS", bg=SURFACE, fg=MUTED,
@@ -284,9 +303,11 @@ class Studio:
         header.pack(fill="x", pady=(3, 4))
         tk.Label(header, text="LIVE TRAINING CURVES", bg=SURFACE, fg=MUTED,
                  font=("Segoe UI", 8, "bold")).pack(side="left")
-        tk.Label(header, text="Click any chart to enlarge · Esc or × to close · updates each epoch",
-                 bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).pack(side="right")
         self.training_graph = LiveMetricsGraph(self.graph_frame)
+        self.series_menu = SeriesMenu(header, self.training_graph)
+        self.series_menu.pack(side="left", padx=(12, 0))
+        tk.Label(header, text="Click any chart to enlarge · Esc or × to close · dashed line = best epoch",
+                 bg=SURFACE, fg=MUTED, font=("Segoe UI", 8)).pack(side="right")
         self.training_graph.pack(fill="x")
         self.metric_frame.bind('<Configure>', lambda e: [w.configure(wraplength=max(100,e.width))
                                for w in self.metric_frame.winfo_children()
@@ -829,6 +850,8 @@ class Studio:
         self.val_metrics.set("Validation: waiting for evaluation")
         self.iteration_bar.configure(value=0)
         self.training_graph.reset()
+        self.class_table.reset()
+        self.class_table.pack_forget()
         self.set_graph_visibility(kind == "train" and (
             bool(submitted.get("existing_data_yaml")) or
             bool(submitted.get("train_after_split", True))))
@@ -882,6 +905,7 @@ class Studio:
 
     def _training_output_line(self, line):
         from training_log import parse_epoch_metrics, parse_iteration_progress, parse_training_run_dir
+        from best_model_metric import parse_saved_line
         completed_run = parse_training_run_dir(line)
         if completed_run is not None:
             if self.train_job is not None:
@@ -891,10 +915,16 @@ class Studio:
         if metrics is not None:
             self.training_graph.record(metrics)
             tracker = getattr(self, "best_epoch_tracker", None)
-            if tracker is not None and tracker.record(metrics):
+            new_best = tracker is not None and tracker.record(metrics)
+            if new_best:
                 self._refresh_best_epoch()
                 self.log_line("train", "Best epoch updated: " + tracker.display()[0])
+                _mark_best_epoch(self.training_graph, "best.pt", tracker.best["epoch"])
+            _show_class_metrics(self, metrics, tracker.best if new_best else None)
             return  # Keep structured graph events in job file, not the activity text.
+        extra_best = parse_saved_line(line)
+        if extra_best is not None:  # best_<metric>.pt saved; the line is still logged
+            _mark_best_epoch(getattr(self, "training_graph", None), extra_best[1], extra_best[0])
         progress = parse_iteration_progress(line)
         if progress is not None:
             epoch, epochs, iteration, iterations = progress

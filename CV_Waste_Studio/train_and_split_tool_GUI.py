@@ -63,11 +63,14 @@ def _normalize_device_choice(device):
     raise ValueError(f"Invalid training device: {device!r}. Choose 'auto', 0, or 'cpu'.")
 
 
-from augmentation_options import validate_augmentation, edit_augmentation
+from augmentation_options import (validate_augmentation, edit_augmentation, only_changed as augmentation_changes,
+                                  summary as augmentation_summary_text)
 from training_hyperparameters import (edit_hyperparameters, validate_hyperparameters,
                                       summary as hyperparameter_summary, KEYS as HYPERPARAMETER_KEYS)
 from training_yaml_import import parse_training_yaml, validate_training_overrides, validate_patience
 import best_model_metric
+import run_naming
+import time_group_split
 
 
 def _validate_cls_weight(value):
@@ -798,7 +801,7 @@ def _autosplit_combined_names(sources, eligible_images, label_for):
 
 def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
                       ignore_empty_images=False, dataset_paths=None, output_dir=None,
-                      oversample=None):
+                      oversample=None, group_by_recording=None):
     """Combine one or more datasets into YOLO split lists, without copying images.
 
     ``dataset_path`` accepts one folder or a list of folders for compatibility.
@@ -822,6 +825,7 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
     from pathlib import Path
 
     oversample = validate_oversample(oversample)
+    group_by_recording = time_group_split.validate_settings(group_by_recording)
     weights = tuple(float(w) for w in weights)
     if (len(weights) != 3 or not all(math.isfinite(w) and w >= 0 for w in weights)
             or sum(weights) <= 0 or weights[0] <= 0):
@@ -929,6 +933,15 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
                 else:
                     path.write_bytes(previous_bytes)
 
+    recording_report = None
+    if group_by_recording is not None:
+        # Replace the random assignment: whole recordings (by file-name timestamp) per split.
+        pool = sorted((image for kind in raw_names for image in combined[kind]), key=str)
+        combined, recording_report = time_group_split.split_by_recording(
+            pool, weights, lambda image: _label_class_counts(label_for(image)), group_by_recording)
+        stats["recording_groups"] = recording_report["groups"]
+        stats["guard_dropped"] = recording_report["guard_dropped"]
+        stats["untimed_images"] = recording_report["untimed_images"]
     total = sum(len(group) for group in combined.values())
     if not total:
         raise ValueError("No eligible images found. Check your labels and the ignore-empty setting.")
@@ -937,6 +950,10 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
 
     images = [image for group in combined.values() for image in group]
     names, placeholders = _autosplit_combined_names(sources, images, label_for)
+    if recording_report is not None:
+        for line in time_group_split.report_lines(
+                recording_report, combined, names if isinstance(names, dict) else dict(enumerate(names))):
+            print(line, flush=True)
     if oversample:
         # Repeat train images that contain the chosen class; val/test stay untouched.
         target_class = resolve_class_choice(oversample["class"], names)
@@ -958,7 +975,9 @@ def autosplit_dataset(dataset_path=None, weights=(0.8, 0.2, 0.0),
         results[kind] = str(target)
         print(f"{kind}: {len(group)} images -> {target}")
         if weights[raw_names.index(kind)] > 0 and not group:
-            print(f"WARNING: {kind} received no images. This is a random split; try more images.")
+            print(f"WARNING: {kind} received no images. "
+                  + ("Too few time groups for this split; use shorter blocks or add recordings."
+                     if group_by_recording is not None else "This is a random split; try more images."))
 
     yaml_data = {
         "path": str(output_dir),
@@ -1013,6 +1032,23 @@ def validate_oversample(oversample):
 def resolve_class_choice(value, names):
     """Class id from an id, "id: name" or a name, checked against the dataset names."""
     return best_model_metric._resolve_class(value, names)
+
+
+def _label_class_counts(label):
+    """Counter of boxes per class id in a YOLO label file (empty when missing)."""
+    from collections import Counter
+    counts = Counter()
+    if not label.is_file():
+        return counts
+    with label.open("r", encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            parts = line.split()
+            if parts and not parts[0].startswith("#"):
+                try:
+                    counts[int(float(parts[0]))] += 1
+                except ValueError:
+                    continue
+    return counts
 
 
 def _label_classes(label):
@@ -1509,6 +1545,46 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                    "from the dataset folders (or generated class_0 names).",
               wraplength=740, foreground="#555555").grid(
         row=7, column=0, columnspan=3, sticky="w", pady=(4, 12))
+    # Keep each SensoRTC recording (file-name timestamp) inside one split: no near-duplicate leakage.
+    ttk.Label(split_tab, text="Split by recording time").grid(row=8, column=0, sticky="nw", pady=8)
+    recording_frame = ttk.Frame(split_tab)
+    recording_frame.grid(row=8, column=1, columnspan=2, sticky="w", padx=12, pady=8)
+    group_recordings = tk.BooleanVar(value=False)
+    recording_mode = tk.StringVar(value="Time blocks of")
+    recording_amount = tk.StringVar(value="5")
+    recording_guard = tk.StringVar(value="1")
+    first_line = ttk.Frame(recording_frame)
+    first_line.pack(anchor="w")
+    ttk.Checkbutton(first_line, variable=group_recordings, text="Use file-name timestamps:").pack(side="left")
+    mode_box = ttk.Combobox(first_line, textvariable=recording_mode, state="readonly", width=14,
+                            values=("Time blocks of", "Whole days"))
+    mode_box.pack(side="left", padx=6)
+    amount_box = ttk.Spinbox(first_line, from_=0.5, to=3600, increment=1, width=6,
+                             textvariable=recording_amount)
+    amount_box.pack(side="left")
+    unit = ttk.Label(first_line, text="s")
+    unit.pack(side="left", padx=(4, 12))
+    ttk.Label(first_line, text="drop frames within").pack(side="left")
+    ttk.Spinbox(first_line, from_=0, to=60, increment=0.5, width=5,
+                textvariable=recording_guard).pack(side="left", padx=6)
+    ttk.Label(first_line, text="s of the other split").pack(side="left")
+    ttk.Label(recording_frame, foreground="#555555", wraplength=720,
+              text="Frames of one block (or day) stay in the same split, so near-identical frames never end up "
+                   "in train and val. Names like aufnahme_20260812_152811_930.jpg. Belt >= 1 m/s with a ~1 m "
+                   "view: frames over 1 s apart show different objects.").pack(anchor="w", pady=(3, 0))
+
+    def recording_mode_changed(*_):
+        by_day = recording_mode.get().startswith("Whole")
+        amount_box.configure(state="disabled" if by_day else "normal")
+    mode_box.bind("<<ComboboxSelected>>", recording_mode_changed)
+
+    def recording_settings():
+        if not group_recordings.get():
+            return None
+        by_day = recording_mode.get().startswith("Whole")
+        return time_group_split.validate_settings({
+            "mode": "day" if by_day else "block", "block_seconds": recording_amount.get(),
+            "guard_seconds": recording_guard.get()})
     # Repeat images of a rare class in train.txt only (validation is untouched).
     ttk.Label(split_tab, text="Oversample a class").grid(row=9, column=0, sticky="w", pady=8)
     oversample_frame = ttk.Frame(split_tab)
@@ -1684,8 +1760,10 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     ttk.Button(train_tab, text="Browse...", command=browse_results).grid(row=15, column=2,
                                                                            padx=(12, 0))
     field("Run name", 16)
-    run_name = tk.StringVar(value="train")
+    run_name = tk.StringVar(value=run_naming.AUTO)
     ttk.Entry(train_tab, textvariable=run_name).grid(row=16, column=1, sticky="ew")
+    ttk.Label(train_tab, text="auto = e.g. YOLOv8s_1024_clspw_1", foreground="#555555").grid(
+        row=16, column=2, sticky="w", padx=(12, 0))
     compact_progress = tk.BooleanVar(value=True)
     ttk.Checkbutton(train_tab, variable=compact_progress,
                     text="Compact console log (live progress and graphs still update)").grid(
@@ -1710,14 +1788,17 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
     update_cache_cleanup()
 
     augmentation = {}
-    augmentation_summary = tk.StringVar(value="Library defaults")
+    augmentation_summary = tk.StringVar(value=augmentation_summary_text({}))
     def apply_augmentation(values):
+        # Values equal to the Ultralytics default are not kept: training then
+        # uses the library default, as with an untouched window.
+        values = augmentation_changes(values)
         augmentation.clear()
         augmentation.update(values)
-        augmentation_summary.set(f"{len(values)} custom settings" if values else "Library defaults")
-    ttk.Button(train_tab, text="Augmentation…", command=lambda: edit_augmentation(
+        augmentation_summary.set(augmentation_summary_text(values))
+    ttk.Button(train_tab, text="Augmentation / close mosaic…", command=lambda: edit_augmentation(
         root, augmentation, apply_augmentation)).grid(row=21, column=0, sticky="w", pady=(12, 6))
-    ttk.Label(train_tab, textvariable=augmentation_summary).grid(
+    ttk.Label(train_tab, textvariable=augmentation_summary, wraplength=600).grid(
         row=21, column=1, columnspan=2, sticky="w", padx=(8, 0))
 
     # Optimizer, learning rate, warmup and loss weights (incl. CLS) in one window.
@@ -2064,6 +2145,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     "ignore_empty_images": ignore_empty.get(),
                     "oversample": validate_oversample({"class": oversample_class.get(),
                                                        "factor": oversample_factor.get()}),
+                    "group_by_recording": recording_settings(),
                     "class_names": names, "train_after_split": mode == "split_train",
                 }
                 default_project = str(out / "training_runs")
@@ -2112,7 +2194,7 @@ def _all_in_one_gui(parent=None, on_submit=None, on_preannotate=None, sanitise_o
                     "training_overrides": validate_training_overrides({**imported_advanced, **chosen_hp}),
                     "device": next(k for k, v in choices.items() if v == device.get()),
                     "auto_install_cuda": cuda_install.get(),
-                    "project": project_path, "run_name": run_name.get().strip() or "train",
+                    "project": project_path, "run_name": run_name.get().strip() or run_naming.AUTO,
                     "compact_progress": compact_progress.get(),
                     "extra_best_metrics": selected_best_metric,
                 })
@@ -2240,6 +2322,10 @@ def _train_with_compact_progress(model, train_args, compact_progress=True, extra
                     values.append(f"{label}={event['metrics'][key]:.4f}")
             if values:
                 print(f"Validation | epoch={epoch}/{total} | " + " | ".join(values), flush=True)
+            from training_log import format_class_validation
+            per_class = format_class_validation(event)
+            if per_class:
+                print(per_class, flush=True)
 
     with ExitStack() as stack:
         if hasattr(model, "add_callback"):
@@ -2272,6 +2358,40 @@ def _train_with_compact_progress(model, train_args, compact_progress=True, extra
         return model.train(**train_args)
 
 
+def _auto_run_name(model_file, imgsz, cls_weight, training_overrides, augmentation, oversample,
+                   names, architecture):
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT as defaults
+    except Exception:
+        defaults = {}
+    if oversample:
+        try:
+            oversample = {**oversample, "class": resolve_class_choice(oversample["class"], names)}
+        except ValueError:
+            pass
+    return run_naming.auto_run_name(
+        model_file, imgsz, cls_weight=cls_weight, overrides=training_overrides,
+        augmentation=augmentation, augmentation_defaults=defaults, oversample=oversample,
+        class_names=names, rtdetr=str(architecture or "").upper().replace("-", "") == "RTDETR")
+
+
+def _named_best_copy(run_dir):
+    """weights/<run name>.pt next to best.pt, so the file keeps its settings when shared."""
+    import shutil
+    from pathlib import Path
+    best = Path(run_dir) / "weights" / "best.pt"
+    if not best.is_file():
+        return None
+    target = best.with_name(Path(run_dir).name + ".pt")
+    try:
+        shutil.copy2(best, target)
+    except OSError as exc:
+        print(f"WARNING: Could not write {target.name}: {exc}", flush=True)
+        return None
+    print(f"Named copy of best.pt: {target}", flush=True)
+    return target
+
+
 def autosplit_and_train_model(
     dataset_paths=None, output_dir=None, weights=(0.8, 0.1, 0.1),
     ignore_empty_images=False, train_after_split=True, class_names=None,
@@ -2281,7 +2401,7 @@ def autosplit_and_train_model(
     existing_data_yaml=None, cache="off", workers=8,
     cleanup_disk_cache=True, cache_cleanup_manifest=None, augmentation=None,
     training_overrides=None, architecture=None, patience=None, extra_best_metrics=None,
-    oversample=None,
+    oversample=None, group_by_recording=None,
 ):
     """Create YOLO split lists, split and train, or train an existing split.
 
@@ -2359,7 +2479,7 @@ def autosplit_and_train_model(
         split_result = autosplit_dataset(
             dataset_paths=dataset_paths, output_dir=output_dir,
             weights=weights, ignore_empty_images=ignore_empty_images,
-            oversample=oversample,
+            oversample=oversample, group_by_recording=group_by_recording,
         )
         if split_result is None:
             return None
@@ -2408,6 +2528,12 @@ def autosplit_and_train_model(
                    (yaml_file.parent if existing_mode else
                     Path(split_result["output_dir"])) / "training_runs")
     project_dir.mkdir(parents=True, exist_ok=True)
+    auto_named = run_naming.is_auto(run_name)
+    if auto_named:
+        run_name = run_naming.unique_run_name(project_dir, _auto_run_name(
+            model_file, imgsz, cls_weight, training_overrides, augmentation, oversample, names, architecture))
+        print(f"Run name: {run_name} (model, image size and settings that differ from the defaults)",
+              flush=True)
     kwargs = {
         "data": str(yaml_file), "imgsz": imgsz, "batch": batch,
         "device": selected_device, "project": str(project_dir),
@@ -2453,10 +2579,13 @@ def autosplit_and_train_model(
         if type(getattr(training_model, "model", None)).__name__ == "RTDETRDetectionModel":
             architecture = "RT-DETR"
         kwargs = training_arguments(kwargs, architecture)
-        extra_callbacks = ()
+        from training_log import PerClassResults, PER_CLASS_CSV
+        per_class_results = PerClassResults(names if isinstance(names, (dict, list, tuple)) else None)
+        extra_callbacks = per_class_results.callbacks()
+        print(f"Per-class values of each epoch are written to <run folder>/{PER_CLASS_CSV}", flush=True)
         if extra_best_metrics:
             tracker = best_model_metric.ExtraBestCheckpoints(extra_best_metrics, names)
-            extra_callbacks = tracker.callbacks()
+            extra_callbacks += tracker.callbacks()
             print("Extra best checkpoints (best.pt itself is unchanged): " + ", ".join(tracker.names), flush=True)
         trained = _train_with_compact_progress(training_model, kwargs, compact_progress,
                                                extra_callbacks=extra_callbacks)
@@ -2464,6 +2593,8 @@ def autosplit_and_train_model(
         if run_dir is not None:
             from training_log import format_training_run_dir
             print(format_training_run_dir(str(run_dir)), flush=True)
+            if auto_named:
+                _named_best_copy(run_dir)
     finally:
         if cache == "disk" and cleanup_disk_cache:
             _remove_new_disk_cache(new_cache_files, manifest)

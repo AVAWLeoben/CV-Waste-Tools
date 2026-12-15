@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 import studio_paths
 studio_paths.install_dialog_defaults()
 
-from hyperparameter_tuning import PRESETS, RANGES, best_trial, create_run_name, read_trials, validate_settings
+from hyperparameter_tuning import CLOSE_MOSAIC_DEFAULT, PRESETS, RANGES, best_trial, create_run_name, read_trials, validate_settings
 from tuning_refinement import (load_tuning_source, propose_refinement, saved_settings,
                                source_resume_status)
 from ray_tune_support import read_ray_trials, INSTALL_PACKAGES
@@ -140,6 +140,7 @@ class HyperparameterTuningPanel(tk.Frame):
         self.name=tk.StringVar()
         self.iterations=tk.StringVar(value='20')
         self.epochs=tk.StringVar(value='25')
+        self.close_mosaic=tk.StringVar(value=str(CLOSE_MOSAIC_DEFAULT))
         self.imgsz=tk.StringVar(value='640')
         self.batch=tk.StringVar(value='16')
         self.workers=tk.StringVar(value='8')
@@ -169,6 +170,11 @@ class HyperparameterTuningPanel(tk.Frame):
             row=5,column=0,columnspan=3,sticky='w',pady=(0,8))
         self._row(body,6,'Trials (iterations)',self.iterations)
         self._row(body,7,'Epochs per trial',self.epochs)
+        mosaic_row=ttk.Frame(body)
+        mosaic_row.grid(row=7,column=2,sticky='w',padx=10)
+        ttk.Label(mosaic_row,text='Close mosaic (close_mosaic)').pack(side='left')
+        ttk.Entry(mosaic_row,textvariable=self.close_mosaic,width=5).pack(side='left',padx=(6,6))
+        ttk.Label(mosaic_row,text=f'epochs · default {CLOSE_MOSAIC_DEFAULT}',style='Muted.TLabel').pack(side='left')
         self._row(body,8,'Batch size',self.batch)
         self._row(body,9,'Image size',self.imgsz)
         self._row(body,10,'Dataloader workers',self.workers)
@@ -549,6 +555,7 @@ class HyperparameterTuningPanel(tk.Frame):
                      f"new refinement?\n\nSource: {origin.name}\n"
                      'The original run and its checkpoints will not be modified.')
                 if messagebox.askyesno('Use original experiment settings?',msg,parent=self):
+                    self.close_mosaic.set(self._close_mosaic_text(cfg))
                     for field in ('model','data','epochs','imgsz','batch','workers',
                                   'cache','optimizer','device'):
                         widget={'data':'dataset'}.get(field,field)
@@ -587,10 +594,19 @@ class HyperparameterTuningPanel(tk.Frame):
             self.model.set(filename)
             self.refine_message.set('Initial model set to previous .pt weights · new search, not history resume')
 
+    @staticmethod
+    def _close_mosaic_text(cfg):
+        """Saved close_mosaic for the field; the default when the run did not fix it."""
+        value=cfg.get('close_mosaic')
+        if value is None or (isinstance(value,str) and not value.strip()):
+            value=CLOSE_MOSAIC_DEFAULT
+        return str(value)
+
     def _load_saved_config_to_form(self,cfg):
         for key in ('model','epochs','iterations','batch','imgsz','workers','cache','optimizer','device'):
             if key in cfg:
                 getattr(self,key).set(str(cfg[key]))
+        self.close_mosaic.set(self._close_mosaic_text(cfg))
         self.dataset.set(str(cfg.get('data','')))
         self.output.set(str(cfg.get('output_dir','')))
         self.name.set(str(cfg.get('name','')))
@@ -658,7 +674,8 @@ class HyperparameterTuningPanel(tk.Frame):
         return validate_settings({'data':self.dataset.get().strip().strip('"'),
             'model':self.model.get(),'output_dir':self.output.get().strip() or None,
             'name':self.name.get(),'iterations':self.iterations.get(),
-            'epochs':self.epochs.get(),'batch':self.batch.get(),'imgsz':self.imgsz.get(),
+            'epochs':self.epochs.get(),'close_mosaic':self.close_mosaic.get(),
+            'batch':self.batch.get(),'imgsz':self.imgsz.get(),
             'workers':self.workers.get(),'cache':self.cache.get(),'optimizer':self.optimizer.get(),
             'device':self.device.get(),'space':space if space else None,
             'engine':self.engine.get(),'grace_period':self.grace.get()})
