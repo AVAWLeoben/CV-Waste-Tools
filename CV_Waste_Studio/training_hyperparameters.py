@@ -1,4 +1,4 @@
-"""Training hyperparameters (optimizer, learning rate, warmup, loss weights).
+"""Training hyperparameters (optimizer, learning rate, warmup, loss weights, seed).
 
 One place for the model.train() knobs that are not augmentation. The window
 shows the Ultralytics default values; only values that differ from those
@@ -34,12 +34,20 @@ FIELDS = {
 # built-in values above when they are found.
 FIELDS = {key: spec[:4] + (ultralytics_defaults.default(key, spec[4]),) + spec[5:]
           for key, spec in FIELDS.items()}
+# Random seed of the training run. Ultralytics seeds Python, NumPy and torch
+# with it (weight init of new layers, data order, augmentation). Ultralytics
+# passes seed + 1 + rank to NumPy, which accepts values below 2**32; this
+# maximum keeps a safe margin.
+SEED_MAXIMUM = 2**31 - 1
+SEED_DEFAULT = ultralytics_defaults.default('seed', 0)
+DETERMINISTIC_DEFAULT = ultralytics_defaults.default('deterministic', True)
 GROUPS = (
     ('Optimizer and learning rate', ('optimizer', 'lr0', 'lrf', 'cos_lr', 'momentum', 'weight_decay')),
     ('Warmup', ('warmup_epochs', 'warmup_momentum', 'warmup_bias_lr')),
     ('Loss weights (YOLO only)', ('box', 'cls', 'dfl', 'cls_pw')),
+    ('Repeatability (seed)', ('seed', 'deterministic')),
 )
-KEYS = frozenset(FIELDS) | {'optimizer', 'cos_lr'}
+KEYS = frozenset(FIELDS) | {'optimizer', 'cos_lr', 'seed', 'deterministic'}
 LOSS_KEYS = ('box', 'cls', 'dfl', 'cls_pw')
 
 
@@ -47,6 +55,26 @@ def _number(value):
     if isinstance(value, bool):
         raise ValueError
     return float(str(value).strip().replace(',', '.'))
+
+
+def validate_seed(value):
+    """Seed as an int (0 to SEED_MAXIMUM). Blank means the Ultralytics default."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return SEED_DEFAULT
+    if isinstance(value, bool):
+        raise ValueError('Seed: enter a whole number.')
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError('Seed: enter a whole number.')
+        value = int(value)
+    if not isinstance(value, int):
+        try:
+            value = int(str(value).strip())
+        except ValueError:
+            raise ValueError('Seed: enter a whole number.') from None
+    if not 0 <= value <= SEED_MAXIMUM:
+        raise ValueError(f'Seed: use a whole number from 0 to {SEED_MAXIMUM}.')
+    return value
 
 
 def validate_hyperparameters(values):
@@ -77,6 +105,17 @@ def validate_hyperparameters(values):
             if value:
                 result[key] = True
             continue
+        if key == 'deterministic':
+            if not isinstance(value, bool):
+                raise ValueError('Deterministic must be on or off.')
+            if value != DETERMINISTIC_DEFAULT:
+                result[key] = value
+            continue
+        if key == 'seed':
+            seed = validate_seed(value)
+            if seed != SEED_DEFAULT:
+                result[key] = seed
+            continue
         label, low, high = FIELDS[key][:3]
         try:
             number = _number(value)
@@ -95,7 +134,9 @@ def validate_hyperparameters(values):
 def summary(values):
     """Short text for the training form."""
     changed = {k: v for k, v in (values or {}).items()
-               if k not in FIELDS or not math.isclose(float(v), FIELDS[k][4])}
+               if not (k in FIELDS and math.isclose(float(v), FIELDS[k][4])
+                       or k == 'seed' and v == SEED_DEFAULT
+                       or k == 'deterministic' and v is DETERMINISTIC_DEFAULT)}
     if not changed:
         return 'Ultralytics defaults'
     return 'Custom: ' + ', '.join(f'{k}={v:g}' if isinstance(v, float) else f'{k}={v}'
@@ -117,7 +158,8 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
     ttk.Label(frame, text='Fields show the Ultralytics defaults. Only values you change are '
                           'passed to training. Changes apply only after clicking Apply.\n'
                           'Close mosaic (close_mosaic) and other augmentation settings are in '
-                          'the "Augmentation / close mosaic…" window.',
+                          'the "Augmentation / close mosaic…" window.\n'
+                          'To measure the noise between runs, train again with only a different seed.',
               wraplength=560).grid(row=0 + 1, column=0, sticky='w', pady=(4, 10))
     variables = {}
     widgets = {}
@@ -145,6 +187,28 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
                 widgets[key].grid(row=line, column=0, columnspan=2, sticky='w', pady=4)
                 ttk.Label(box, text='default off (linear decay)',
                           foreground='#555555').grid(row=line, column=2, sticky='w', padx=(12, 0))
+            elif key == 'deterministic':
+                value = current.get(key, DETERMINISTIC_DEFAULT)
+                var = tk.BooleanVar(value=value if isinstance(value, bool) else DETERMINISTIC_DEFAULT)
+                widgets[key] = ttk.Checkbutton(box, text='Deterministic (deterministic)', variable=var)
+                widgets[key].grid(row=line, column=0, columnspan=2, sticky='w', pady=4)
+                ttk.Label(box, text=f'default {"on" if DETERMINISTIC_DEFAULT else "off"} · '
+                                    'Uses deterministic algorithms. Off can be faster, but runs '
+                                    'with the same seed can then differ more.',
+                          foreground='#555555', wraplength=330).grid(row=line, column=2, sticky='w', padx=(12, 0))
+            elif key == 'seed':
+                value = current.get(key, SEED_DEFAULT)
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    value = SEED_DEFAULT
+                var = tk.StringVar(value=str(value))
+                ttk.Label(box, text='Random seed (seed)').grid(row=line, column=0, sticky='w', pady=4)
+                widgets[key] = ttk.Spinbox(box, from_=0, to=SEED_MAXIMUM, increment=1,
+                                           textvariable=var, width=12)
+                widgets[key].grid(row=line, column=1, sticky='w', padx=(12, 0), pady=4)
+                ttk.Label(box, text=f'default {SEED_DEFAULT} · Same seed and settings = same run '
+                                    '(GPU results can still differ a little). Other seed = '
+                                    'other weight init, data order and augmentation.',
+                          foreground='#555555', wraplength=330).grid(row=line, column=2, sticky='w', padx=(12, 0))
             else:
                 label, low, high, increment, default, hint = FIELDS[key]
                 value = current.get(key, default)
@@ -174,7 +238,16 @@ def edit_hyperparameters(parent, current, on_apply, rtdetr=False):
 
     def reset():
         for key, var in variables.items():
-            var.set('auto' if key == 'optimizer' else False if key == 'cos_lr' else ultralytics_defaults.number_text(FIELDS[key][4]))
+            if key == 'optimizer':
+                var.set('auto')
+            elif key == 'cos_lr':
+                var.set(False)
+            elif key == 'deterministic':
+                var.set(DETERMINISTIC_DEFAULT)
+            elif key == 'seed':
+                var.set(str(SEED_DEFAULT))
+            else:
+                var.set(ultralytics_defaults.number_text(FIELDS[key][4]))
 
     def apply():
         try:

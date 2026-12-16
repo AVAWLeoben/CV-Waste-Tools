@@ -71,6 +71,8 @@ def auto_run_name(model_file, imgsz, *, cls_weight=DEFAULT_CLS, overrides=None, 
             parts.append(str(value))
         elif key == "cos_lr":
             parts.append("coslr" if value else "nocoslr")
+        elif key == "deterministic":
+            parts.append("det" if value else "nondet")
         else:
             parts += [_key(key), _value(value)]
     defaults = augmentation_defaults or {}

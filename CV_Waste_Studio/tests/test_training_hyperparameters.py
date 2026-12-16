@@ -107,7 +107,7 @@ class TrainingFormWindow(unittest.TestCase):
             root.update()
             spins = [w for w in descendants(dialog) if isinstance(w, ttk.Spinbox)]
             self.assertEqual([s.get() for s in spins][:2], ['0.01', '0.01'])  # defaults shown
-            for spin, value in ((spins[0], '0.001'), (spins[-3], '1.2')):   # lr0, cls
+            for spin, value in ((spins[0], '0.001'), (spins[-4], '1.2')):   # lr0, cls (seed is last)
                 spin.delete(0, 'end'); spin.insert(0, value)
             button(dialog, 'Apply').invoke()
             with patch('tkinter.messagebox.showerror') as error:

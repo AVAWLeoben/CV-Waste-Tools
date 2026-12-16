@@ -176,4 +176,45 @@ class ModelExportCompatibilityTests(unittest.TestCase):
         self.assertFalse(cap['formats']['engine']['available'])
         self.assertTrue(cap['formats']['litert']['available'])
 
+    def test_arm64_litert_needs_local_converter(self):
+        with patch.dict(sys.modules,self.fake_dependencies()), \
+             patch('model_export.arm64_litert_packages', return_value=['litert-converter']):
+            cap=probe_export_environment('linux','aarch64')
+        self.assertFalse(cap['formats']['litert']['available'])
+        self.assertIn('setup_litert_arm64.sh', cap['formats']['litert']['reason'])
+        self.assertIn('litert-converter', cap['formats']['litert']['reason'])
+
+    def test_arm64_litert_ready_with_local_converter(self):
+        with patch.dict(sys.modules,self.fake_dependencies()), \
+             patch('model_export.arm64_litert_packages', return_value=[]):
+            cap=probe_export_environment('linux','aarch64')
+        self.assertTrue(cap['formats']['litert']['available'])
+        self.assertEqual(cap['formats']['litert']['backend'],'arm64_native')
+        self.assertEqual(cap['formats']['litert']['argument'],'litert')
+
+    def test_arm64_backend_validates_only_on_arm64(self):
+        import model_export
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        weights=Path(tmp.name)/'best.pt'; weights.write_bytes(b'x')
+        cap={'formats':{'litert':{'available':True,'argument':'litert','backend':'arm64_native'}}}
+        opts={'model':str(weights),'format':'litert','imgsz':'1024','precision':'fp32'}
+        with patch.object(model_export.sys,'platform','linux'), \
+             patch.object(model_export.platform,'machine',return_value='aarch64'):
+            cfg=validate_export_settings(dict(opts),cap)
+        self.assertEqual(cfg['backend'],'arm64_native')
+        self.assertEqual(cfg['device'],'cpu')
+        with patch.object(model_export.sys,'platform','linux'), \
+             patch.object(model_export.platform,'machine',return_value='x86_64'):
+            with self.assertRaises(ValueError):
+                validate_export_settings(dict(opts),cap)
+
+    def test_arm64_guard_is_lifted_only_during_export(self):
+        import model_export
+        deps=self.fake_dependencies()
+        deps['ultralytics.engine.exporter'].ARM64=True
+        with patch.dict(sys.modules,deps):
+            with model_export._AllowArm64LiteRT():
+                self.assertFalse(sys.modules['ultralytics.engine.exporter'].ARM64)
+            self.assertTrue(sys.modules['ultralytics.engine.exporter'].ARM64)
+
 if __name__=='__main__': unittest.main()

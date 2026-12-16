@@ -1,3 +1,6 @@
+CV WASTE STUDIO v19.6 - UPDATE CHECK AT STARTUP
+See V19_6_UPDATE_CHECK.md: Studio checks GitHub at startup and offers "Update CV-Waste-Studio".
+
 CV WASTE STUDIO v19.1 - YOLO & RT-DETR SUPPORT
 See V19_YOLO_RTDETR_SUPPORT.md for the v19 changes, launch guidance, and verification limits.
 See V19_1_EARLY_STOPPING.md for the Training and Model Comparison patience controls.

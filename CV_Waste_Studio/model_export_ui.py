@@ -26,7 +26,7 @@ BORDER = "#DAE2EF"
 FORMATS = {
     "onnx": ("ONNX", "Portable · CPU / GPU runtimes"),
     "engine": ("TensorRT Engine", "NVIDIA GPU · hardware-specific"),
-    "litert": ("LiteRT", "Edge / CV-Waste Everywhere · Linux or Windows WSL2"),
+    "litert": ("LiteRT", "Edge / CV-Waste Everywhere · Linux, Jetson ARM64 or Windows WSL2"),
 }
 
 
@@ -516,12 +516,17 @@ class ModelExportPanel(tk.Frame):
             self.radios[fmt].configure(state="normal" if enabled else "disabled")
             if enabled:
                 status_text = "✓ Ready" + (" · WSL2" if entry.get("backend") == "wsl" else "") + (
+                    " · ARM64 converter" if entry.get("backend") == "arm64_native" else "") + (
                     " · TFLite legacy" if entry.get("argument") == "tflite" else "")
             elif fmt == "engine":
                 status_text = str(entry.get('reason', 'TensorRT missing'))[:85]
             elif fmt == "litert":
-                status_text = ("WSL: " + str((report.get("wsl") or {}).get("phase", "unavailable"))
-                               if report.get("platform") == "win32" else "Exporter unavailable")
+                if report.get("platform") == "win32":
+                    status_text = "WSL: " + str((report.get("wsl") or {}).get("phase", "unavailable"))
+                elif str(report.get("machine", "")).lower() in ("aarch64", "arm64"):
+                    status_text = "ARM64: run setup_litert_arm64.sh"
+                else:
+                    status_text = "Exporter unavailable"
             else:
                 status_text = "Exporter unavailable"
             self.format_status[fmt].set(status_text)

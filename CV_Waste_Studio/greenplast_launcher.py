@@ -25,6 +25,7 @@ from studio_branding import apply_window_icon, set_windows_app_id, sidebar_icon
 from training_charts import ClassMetricsTable, LiveMetricsGraph, SeriesMenu
 from training_log import BestEpochTracker
 from training_results import TrainingResultsPanel
+import studio_updater
 from studio_single_instance import (another_instance_running, claim_gui_instance,
                                     release_gui_instance, activate_existing_window)
 
@@ -119,6 +120,8 @@ class Studio:
         self._style()
         self._layout()
         self.root.after(160, self._tick)
+        # Look for a newer version on GitHub without delaying the window.
+        self.root.after(2500, self.check_for_updates)
         if prepared:
             self.process_ready(*prepared)
         else:
@@ -369,6 +372,8 @@ class Studio:
         self.recheck_btn.pack(side="left")
         ttk.Button(actions, text="Open log folder", command=self.open_logs_folder).pack(
             side="left", padx=10)
+        ttk.Button(actions, text="Check for updates",
+                   command=lambda: self.check_for_updates(manual=True)).pack(side="left")
         ttk.Label(p, text="Environment activity and diagnostics appear in the shared log below.",
                   style="Muted.TLabel", wraplength=750).pack(anchor="w", padx=24, pady=24)
 
@@ -555,6 +560,26 @@ class Studio:
 
     def report(self, kind, value):
         self.messages.put((kind, value))
+
+    def jobs_running(self):
+        return bool((self.train_job and self.train_job["process"].poll() is None) or (
+            self.audit_gui and self.audit_gui.busy) or (
+            self.recall_gui and self.recall_gui.busy) or (
+            self.comparison_panel and self.comparison_panel.busy) or (
+            self.tuning_panel and self.tuning_panel.busy) or (
+            self.export_panel and self.export_panel.busy) or (
+            self.replace_classes_panel and self.replace_classes_panel.busy) or (
+            self.sanitise_panel and getattr(self.sanitise_panel, "busy", False)))
+
+    def check_for_updates(self, manual=False):
+        """Compare version.json with GitHub; offer "Update CV-Waste-Studio" if newer."""
+        if manual:
+            self.log_line("system", "Checking GitHub for a newer CV Waste Studio ...")
+        studio_updater.start_background_check(
+            self.root, busy=self.jobs_running, release=release_gui_instance,
+            log=lambda line: self.log_line("system", line),
+            respect_skip=not manual, report_current=manual,
+            post=lambda fn, *args: self.messages.put(("call", (fn, args))))
 
     def refresh(self, force=True):
         if self.env_busy:
@@ -994,7 +1019,13 @@ class Studio:
         try:
             while True:
                 kind, value = self.messages.get_nowait()
-                if kind in ("log", "detail"):
+                if kind == "call":
+                    function, args = value
+                    try:
+                        function(*args)
+                    except Exception as exc:  # keep the poll loop alive
+                        self.log_line("system", "ERROR: " + str(exc))
+                elif kind in ("log", "detail"):
                     self.log_line("system", str(value))
                 elif kind == "status":
                     self.env_status.set(str(value))

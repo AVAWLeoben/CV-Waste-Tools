@@ -93,6 +93,51 @@ def tensorrt_versions_match(python_version, host_version):
 
 
 
+ARM64_MACHINES = {"aarch64", "arm64"}
+ARM64_LITERT_BACKEND = "arm64_native"
+ARM64_LITERT_SETUP = "setup_litert_arm64.sh"
+
+
+def arm64_litert_packages():
+    """Missing packages for LiteRT export on Linux ARM64 ([] when ready).
+
+    Google publishes no Linux aarch64 wheel of litert-converter, the native
+    converter that litert-torch needs. Ultralytics therefore refuses LiteRT on
+    ARM64 Linux. setup_litert_arm64.sh builds this wheel from the LiteRT
+    source. Only find_spec is used, so the probe loads no native library.
+    """
+    missing = []
+    for module, package in (("litert_converter", "litert-converter"),
+                            ("litert_torch", "litert-torch"),
+                            ("ai_edge_litert", "ai-edge-litert")):
+        try:
+            found = importlib.util.find_spec(module) is not None
+        except (ImportError, ValueError):
+            found = False
+        if not found:
+            missing.append(package)
+    return missing
+
+
+class _AllowArm64LiteRT:
+    """Lift only Ultralytics' 'LiteRT export only supported on Linux x86'
+    check, for one LiteRT export on Linux ARM64 with a locally built
+    litert-converter. The flag is restored after the export."""
+
+    def __enter__(self):
+        import ultralytics.engine.exporter as exporter
+        self._module = exporter
+        self._had_flag = hasattr(exporter, "ARM64")
+        self._old = getattr(exporter, "ARM64", None)
+        exporter.ARM64 = False
+        return self
+
+    def __exit__(self, *exc):
+        if self._had_flag:
+            self._module.ARM64 = self._old
+        return False
+
+
 def detect_export_formats():
     """Return format names actually advertised by this Ultralytics install."""
     from ultralytics.engine.exporter import export_formats
@@ -162,9 +207,27 @@ def probe_export_environment(platform_name=None, machine=None):
             }
         else:
             report["formats"]["litert"]["reason"] = wsl["reason"]
+    elif platform_name == "linux" and machine in ARM64_MACHINES:
+        # Jetson Thor/Orin and other ARM64 Linux: Ultralytics blocks LiteRT
+        # because no aarch64 litert-converter wheel exists on PyPI.
+        missing = arm64_litert_packages()
+        if "litert" not in available:
+            report["formats"]["litert"]["reason"] = (
+                "The installed Ultralytics version does not advertise LiteRT export.")
+        elif missing:
+            report["formats"]["litert"]["reason"] = (
+                "ARM64 Linux: Google publishes no aarch64 litert-converter wheel, so Ultralytics "
+                "blocks LiteRT here. Missing: " + ", ".join(missing) + ". Build and install it once with "
+                "'bash " + ARM64_LITERT_SETUP + " <python of this environment>', then Recheck.")
+        else:
+            report["formats"]["litert"] = {
+                "available": True, "argument": "litert", "backend": ARM64_LITERT_BACKEND,
+                "reason": "Ready (ARM64, locally built litert-converter)",
+            }
     else:
         report["formats"]["litert"]["reason"] = (
-            "LiteRT native export requires Linux x86-64. On Windows, install WSL2."
+            "LiteRT native export requires Linux x86-64, Linux ARM64 with a locally built "
+            "litert-converter, or Windows WSL2."
         )
 
     try:
@@ -281,8 +344,12 @@ def validate_export_settings(data, capabilities=None):
     if precision not in ("fp32", "fp16", "int8"):
         raise ValueError("Precision must be FP32, FP16 or INT8.")
     backend = (capabilities or {}).get("formats", {}).get(fmt, {}).get("backend", "native")
-    if fmt == "litert" and backend != "wsl" and (sys.platform != "linux" or platform.machine().lower() not in {"x86_64", "amd64"}):
-        raise ValueError("LiteRT requires Linux x86-64 or an available Windows WSL2 export environment.")
+    if fmt == "litert" and backend == ARM64_LITERT_BACKEND:
+        if sys.platform != "linux" or platform.machine().lower() not in ARM64_MACHINES:
+            raise ValueError("The ARM64 LiteRT exporter runs only on Linux ARM64.")
+    elif fmt == "litert" and backend != "wsl" and (sys.platform != "linux" or platform.machine().lower() not in {"x86_64", "amd64"}):
+        raise ValueError("LiteRT requires Linux x86-64, Linux ARM64 with a locally built "
+                         "litert-converter, or an available Windows WSL2 export environment.")
     if fmt == "litert" and precision == "fp16":
         raise ValueError("LiteRT has no separate FP16 export; choose FP32 or INT8.")
     if config.get("dynamic") and fmt == "litert":
@@ -429,7 +496,12 @@ def run_export_job(config, model_factory=None):
             supports_quantize = False
         kwargs = build_export_kwargs(cfg, supports_quantize=supports_quantize)
         print("STUDIO_EXPORT_STATUS=Converting " + cfg["format"].upper() + " model", flush=True)
-        exported = model.export(**kwargs)
+        if real_export and cfg["format"] == "litert" and cfg.get("backend") == ARM64_LITERT_BACKEND:
+            print("STUDIO_EXPORT_STATUS=Using locally built ARM64 litert-converter", flush=True)
+            with _AllowArm64LiteRT():
+                exported = model.export(**kwargs)
+        else:
+            exported = model.export(**kwargs)
         if exported is None:
             raise RuntimeError("Ultralytics did not return an exported model path.")
         result_path = Path(str(exported)).resolve()
