@@ -726,6 +726,8 @@ class EnvironmentManager:
         gpu_wheel = plan['wheel']
         index = (f"https://download.pytorch.org/whl/{gpu_wheel}" if needs_cuda else
                  "https://download.pytorch.org/whl/cpu")
+        # A company mirror or proxy for the PyTorch wheels, if one is needed.
+        index = os.environ.get("CVWS_TORCH_INDEX_URL", "").strip() or index
         if plan['legacy']:
             torch_packages = [f'torch=={plan["torch"]}+{gpu_wheel}',
                               f'torchvision=={plan["torchvision"]}+{gpu_wheel}']

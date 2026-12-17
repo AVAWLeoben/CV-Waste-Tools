@@ -35,3 +35,7 @@
 * If a .condarc or Conda version still asks for the Terms of Service, Studio
   stops with a clear message. Run `conda tos accept` once in a terminal after
   you read the terms, or remove "defaults" from .condarc.
+
+## PyTorch mirror (v19.6.5)
+Set `CVWS_TORCH_INDEX_URL` to use a company mirror or proxy for the PyTorch
+wheels instead of download.pytorch.org.
