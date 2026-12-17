@@ -20,7 +20,7 @@ __pycache__/
 !CV_Waste_Studio/assets/*.png
 !CV_Waste_Studio/assets/*.ico
 
-# Ignore all .log files
+# Ignore all these files
 *.log
 *.tflite
 *.pt
@@ -29,6 +29,9 @@ __pycache__/
 *.npz
 *.pyc
 *.lnk
+
+# Dont ignore the update verison json file
+!CV_Waste_Studio/version.json
 
 # -----------------------------------------------------------------------------
 # Log directories from both CV_Waste_Studio and CV_Waste_Studio_Legacy
