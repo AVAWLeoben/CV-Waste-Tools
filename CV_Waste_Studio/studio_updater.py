@@ -60,6 +60,17 @@ class UpdateError(RuntimeError):
     pass
 
 
+class NotPublished(UpdateError):
+    """GitHub has no version.json yet: nothing to compare. Not an error."""
+
+
+def _not_published(where: str) -> NotPublished:
+    return NotPublished(
+        f"There is no version.json on GitHub ({where}) yet, so Studio cannot compare "
+        "versions. Push the CV_Waste_Studio folder with its version.json to GitHub once. "
+        "After that, Studio finds new versions automatically.")
+
+
 # ----------------------------------------------------------------- versions
 def parse_version(text) -> tuple:
     """'19.6.0' -> (19, 6, 0). Text that is not a number is ignored."""
@@ -180,7 +191,13 @@ def remote_version(app_dir: Path = APP_DIR) -> tuple[dict, str]:
         _git(["fetch", "--quiet", remote], root)
         path = f"{subdir}/version.json" if subdir else "version.json"
         try:
-            return json.loads(_git(["show", f"{upstream}:{path}"], root, timeout=10)), "git"
+            text = _git(["show", f"{upstream}:{path}"], root, timeout=10)
+        except UpdateError as exc:
+            if "not in" in str(exc) or "does not exist" in str(exc):
+                raise _not_published(upstream) from exc
+            raise
+        try:
+            return json.loads(text), "git"
         except json.JSONDecodeError as exc:
             raise UpdateError(f"version.json on {upstream} is not valid JSON") from exc
     source = load_source(app_dir)
@@ -192,7 +209,14 @@ def remote_version(app_dir: Path = APP_DIR) -> tuple[dict, str]:
         url = (f"https://raw.githubusercontent.com/{source['owner']}/{source['repo']}/"
                f"{source.get('branch', 'main')}/{path}")
     try:
-        return json.loads(_request(url, "application/vnd.github.raw")), "zip"
+        data = _request(url, "application/vnd.github.raw")
+    except UpdateError as exc:
+        if "404" in str(exc):
+            raise _not_published(f"{source['owner']}/{source['repo']}, "
+                                 f"{source.get('branch', 'main')}") from exc
+        raise
+    try:
+        return json.loads(data), "zip"
     except json.JSONDecodeError as exc:
         raise UpdateError("version.json on GitHub is not valid JSON") from exc
 
@@ -439,11 +463,20 @@ def start_background_check(root, busy=lambda: False, release=None, log=print,
         return
 
     def finish(info, error):
-        if error:
-            log("Update check: " + error)
+        if isinstance(error, NotPublished):
+            log("Update check: no version.json on GitHub yet. Nothing to compare.")
             if report_current:
                 from tkinter import messagebox
-                messagebox.showwarning("Update CV-Waste-Studio", error, parent=root)
+                messagebox.showinfo("Update CV-Waste-Studio",
+                                    f"Installed version: {local_version().get('version', 'unknown')}"
+                                    "\n\n" + str(error), parent=root)
+        elif error:
+            log("Update check: " + str(error))
+            if report_current:
+                from tkinter import messagebox
+                messagebox.showwarning("Update CV-Waste-Studio",
+                                       "Studio could not check GitHub for updates.\n\n"
+                                       + str(error), parent=root)
         elif info:
             log(f"Update check: GitHub has version {info['remote']} "
                 f"(installed: {info['local']}).")
@@ -460,7 +493,7 @@ def start_background_check(root, busy=lambda: False, release=None, log=print,
         try:
             info, error = check_for_update(respect_skip=respect_skip), None
         except Exception as exc:  # no network etc.: Studio must still start
-            info, error = None, str(exc)
+            info, error = None, exc
         try:
             post(finish, info, error)
         except RuntimeError:

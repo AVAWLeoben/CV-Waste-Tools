@@ -168,3 +168,30 @@ def test_restart_uses_same_arguments(monkeypatch):
 def test_disabled_by_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("CVWS_NO_UPDATE_CHECK", "1")
     assert updater.check_enabled(tmp_path) is False
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_version_file_not_pushed_yet_is_reported_clearly(tmp_path, config_dir):
+    origin = tmp_path / "origin.git"
+    _run("git", "init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
+    work = tmp_path / "work"
+    _run("git", "clone", str(origin), str(work), cwd=tmp_path)
+    app = work / "CV_Waste_Studio"
+    app.mkdir()
+    (app / "studio.py").write_text("x")
+    _run("git", "add", ".", cwd=work)
+    _run("git", "commit", "-m", "v1", cwd=work)
+    _run("git", "push", "-u", "origin", "main", cwd=work)
+    (app / "version.json").write_text('{"version": "19.6.3"}')  # only local
+    with pytest.raises(updater.NotPublished, match="Push the CV_Waste_Studio folder"):
+        updater.check_for_update(app)
+
+
+def test_raw_404_is_not_published(tmp_path, config_dir):
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "update_source.json").write_text('{"owner": "o", "repo": "r"}')
+    with patch.object(updater, "git_checkout", return_value=None), \
+         patch.object(updater, "_request", side_effect=updater.UpdateError("GitHub answered 404: x")), \
+         pytest.raises(updater.NotPublished):
+        updater.check_for_update(app)
