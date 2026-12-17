@@ -166,11 +166,12 @@ class ModelExportPanel(tk.Frame):
         self._row(body, 7, "Model checkpoint (.pt)", self.model,
                   lambda: self._choose_file(self.model, "Select trained model", [("PyTorch model", "*.pt")]))
         self._row(body, 8, "Exported model name", self.model_name)
-        ttk.Label(body, text="For example: YOLO11L_1280_FP16. Extension is added automatically; blank = original name.",
+        ttk.Label(body, text="Taken from the .pt file name. For example: YOLO11L_1280_FP16. Extension is added automatically.",
                   style="Muted.TLabel").grid(row=9, column=1, columnspan=2, sticky="w", pady=(0, 5))
         self._row(body, 10, "Export root folder", self.output,
                   lambda: self._choose_folder(self.output))
-        ttk.Label(body, text="Each export gets its own dated subfolder. The source checkpoint is never modified.",
+        ttk.Label(body, text="Default: the folder of the .pt file. Each export gets its own dated subfolder. "
+                             "The source checkpoint is never modified.",
                   style="Muted.TLabel").grid(row=11, column=1, columnspan=2, sticky="w", pady=(0, 5))
 
         ttk.Separator(body).grid(row=12, column=0, columnspan=3, sticky="ew", pady=(6, 12))
@@ -207,6 +208,10 @@ class ModelExportPanel(tk.Frame):
         self.simplify_check.pack(side="left", padx=(0, 18))
         self.nms_check = ttk.Checkbutton(flags, text="Embed NMS", variable=self.nms)
         self.nms_check.pack(side="left")
+        # Values the panel filled in itself. A value the operator typed is kept.
+        self._auto_model_name = ""
+        self._auto_output = self.output.get()
+        self.model.trace_add("write", self._fill_name_and_folder_from_checkpoint)
         self.model.trace_add("write", self._adapt_model_architecture)
         self.model.trace_add("write", self._fill_imgsz_from_checkpoint)
         self._row(body, 20, "ONNX opset", self.opset)
@@ -294,6 +299,26 @@ class ModelExportPanel(tk.Frame):
     @staticmethod
     def _size_text(size):
         return str(size) if isinstance(size, int) else "x".join(map(str, size))
+
+    def _fill_name_and_folder_from_checkpoint(self, *_):
+        """Name the export after the .pt file and put it next to the .pt file.
+
+        Only values that are empty or that the panel filled in itself are
+        replaced, so a name or folder the operator typed stays."""
+        text = self.model.get().strip()
+        source = Path(text).expanduser() if text else None
+        if source is None or source.suffix.lower() != ".pt":
+            return
+        name = source.stem
+        folder = str(source.parent.resolve()) if source.parent != Path("") else ""
+        current_name = self.model_name.get().strip()
+        if not current_name or current_name == self._auto_model_name:
+            self.model_name.set(name)
+            self._auto_model_name = name
+        current_output = self.output.get().strip()
+        if folder and (not current_output or current_output == self._auto_output):
+            self.output.set(folder)
+            self._auto_output = folder
 
     def _fill_imgsz_from_checkpoint(self, *_):
         """Use the training image size of the chosen .pt, like model.export() does."""

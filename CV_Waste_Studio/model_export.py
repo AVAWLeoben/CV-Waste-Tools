@@ -468,7 +468,13 @@ def run_export_job(config, model_factory=None):
         # TFLite exporter. Only the known-safe compatibility alias is accepted.
         if config.get("ultralytics_format") in ("litert", "tflite"):
             cfg["ultralytics_format"] = config["ultralytics_format"]
-    root = Path(cfg["output"] or Path.cwd() / "logs" / "exports")
+    if cfg["output"]:
+        root = Path(cfg["output"])
+    elif Path(cfg["model"]).is_file():
+        # Default: next to the source .pt file.
+        root = Path(cfg["model"]).resolve().parent
+    else:
+        root = Path.cwd() / "logs" / "exports"
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     run_folder = root / f"export_{stamp}_{cfg['format']}"
     run_folder.mkdir(parents=True, exist_ok=False)

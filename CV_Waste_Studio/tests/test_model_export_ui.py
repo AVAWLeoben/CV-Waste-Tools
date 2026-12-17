@@ -105,4 +105,39 @@ class ExportPanelTests(unittest.TestCase):
         self.assertIn('disabled',self.panel.dynamic_check.state())
         self.assertNotIn('disabled',self.panel.start_btn.state())
 
+    def test_checkpoint_sets_name_and_folder_next_to_pt(self):
+        weights=Path(self.tmp.name)/'run1'/'weights'; weights.mkdir(parents=True)
+        pt=weights/'YOLO11L_1280.pt'; pt.write_bytes(b'')
+        self.panel.model.set(str(pt))
+        self.assertEqual(self.panel.model_name.get(),'YOLO11L_1280')
+        self.assertEqual(Path(self.panel.output.get()),weights.resolve())
+        # A second checkpoint replaces the values the panel filled in itself.
+        other=Path(self.tmp.name)/'run2'; other.mkdir()
+        (other/'best.pt').write_bytes(b'')
+        self.panel.model.set(str(other/'best.pt'))
+        self.assertEqual(self.panel.model_name.get(),'best')
+        self.assertEqual(Path(self.panel.output.get()),other.resolve())
+
+    def test_typed_name_and_folder_are_kept(self):
+        pt=Path(self.tmp.name)/'a.pt'; pt.write_bytes(b'')
+        self.panel.model.set(str(pt))
+        self.panel.model_name.set('My_Model_FP16')
+        self.panel.output.set('/somewhere/else')
+        self.panel.model.set(str(Path(self.tmp.name)/'b.pt'))
+        self.assertEqual(self.panel.model_name.get(),'My_Model_FP16')
+        self.assertEqual(self.panel.output.get(),'/somewhere/else')
+
+    def test_int8_calibration_fields_only_for_int8(self):
+        self.root.update_idletasks()
+        def shown():
+            return [w.winfo_manager()=='grid' for w in self.panel.int8_widgets]
+        self.assertFalse(any(shown()))
+        self.panel.precision.set('int8'); self.root.update_idletasks()
+        self.assertTrue(all(shown()))
+        self.panel.precision.set('fp16'); self.root.update_idletasks()
+        self.assertFalse(any(shown()))
+        # LiteRT drops fp16; switching format back must not show the fields.
+        self.panel.fmt.set('litert'); self.panel._format_changed()
+        self.assertFalse(any(shown()))
+
 if __name__=='__main__':unittest.main()
