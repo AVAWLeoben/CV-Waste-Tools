@@ -315,6 +315,12 @@ def restart_studio(release=None):
     """Start a new Studio process with the same arguments. The caller then closes."""
     if release:
         release()  # free the single-instance lock before the new process checks it
+    try:
+        import studio_splash
+        studio_splash.start()
+        studio_splash.status("Restarting after the update")
+    except Exception:
+        pass  # the splash is optional
     flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     args = [sys.executable, "-u", str(APP_DIR / "greenplast_launcher.py"), *sys.argv[1:]]
     subprocess.Popen(args, cwd=str(APP_DIR), stdin=subprocess.DEVNULL, creationflags=flags)

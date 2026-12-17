@@ -34,7 +34,7 @@ else:
     CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "cv-waste-tools"
 CONFIG_FILE = CONFIG_DIR / "launcher_config.json"
 MIN_PYTHON = (3, 10)
-MAX_PYTHON = (3, 14)
+MAX_PYTHON = (3, 15)
 
 # Lightweight import-discovery check: fast rejection of environments missing
 # dependencies, without importing heavyweight CUDA/PyTorch modules.
@@ -65,7 +65,6 @@ try:
     import torchvision
     stage('Importing Ultralytics')
     import ultralytics
-    from ultralytics.data.split import autosplit
     out.update(ok=True, torch=str(torch.__version__),
                ultralytics=str(ultralytics.__version__))
     stage('Checking CUDA availability')
@@ -100,6 +99,25 @@ def env_python(prefix: Path) -> Path:
     """Return the interpreter belonging to *this* Conda prefix directly."""
     prefix = Path(prefix)
     return prefix / ('python.exe' if os.name == 'nt' else 'bin/python')
+
+
+# The managed environment is built from conda-forge only. conda-forge has no
+# Terms of Service prompt, unlike Anaconda's "defaults" channels, so creation
+# never stops to wait for a "y" that Studio cannot type.
+CONDA_CHANNEL_ARGS = ["--override-channels", "-c", "conda-forge"]
+TOS_HINT = ("Conda stopped at the Anaconda Terms of Service. Studio uses only "
+            "conda-forge, which has no such prompt, but your .condarc or Conda "
+            "version still asked. Run this once in a terminal and read the terms:\n"
+            "    conda tos accept\n"
+            "or remove the 'defaults' channel from your .condarc. Then start Studio again.")
+
+
+def noninteractive_environment(base: dict | None = None) -> dict:
+    """Environment for conda/pip child processes: never wait for keyboard input."""
+    env = dict(os.environ if base is None else base)
+    env.update({"CONDA_ALWAYS_YES": "true", "PIP_NO_INPUT": "1",
+                "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONUNBUFFERED": "1"})
+    return env
 
 
 def process_environment(prefix: Path) -> dict:
@@ -148,7 +166,8 @@ def find_conda() -> str:
 
 def list_envs(conda: str) -> list[Path]:
     result = subprocess.run([conda, "env", "list", "--json"], capture_output=True,
-                            text=True, errors="replace", timeout=90, check=False)
+                            text=True, errors="replace", timeout=90, check=False,
+                            stdin=subprocess.DEVNULL, env=noninteractive_environment())
     if result.returncode:
         raise RuntimeError("Could not list Conda environments:\n" +
                            (result.stderr or result.stdout)[-1800:])
@@ -464,6 +483,20 @@ def _read_config() -> dict:
         return {}
 
 
+def last_used_prefix() -> Path | None:
+    """The environment Studio used last, even when its verification has expired.
+
+    CVWS_CONDA_ENV (a name or a full path) overrides it.
+    """
+    wanted = os.environ.get("CVWS_CONDA_ENV", "").strip()
+    if wanted:
+        return Path(wanted)
+    saved = _read_config().get('environment')
+    if isinstance(saved, dict) and isinstance(saved.get('prefix'), str):
+        return Path(saved['prefix'])
+    return None
+
+
 def cached_environment(expected_conda: str | None = None,
                        expected_prefix: Path | None = None) -> tuple[str, Path, dict] | None:
     """Return verified saved setup when cheap identity checks still pass.
@@ -552,9 +585,10 @@ class EnvironmentManager:
         except (OSError, ValueError, TypeError) as exc:
             self.report('log', f'Warning: could not save environment cache: {exc}')
 
-    def run_checked(self, command: list[str], title: str):
+    def run_checked(self, command: list[str], title: str, env: dict | None = None):
         self.report("log", title)
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, env=noninteractive_environment(env),
                                 text=True, errors="replace", bufsize=1)
         tail = []
         assert proc.stdout is not None
@@ -567,6 +601,9 @@ class EnvironmentManager:
                 self.report("detail", line)
         result = proc.wait()
         if result:
+            text = "\n".join(tail)
+            if "Terms of Service" in text or "CondaToS" in text:
+                raise RuntimeError(TOS_HINT + "\n\n" + "\n".join(tail[-6:]))
             raise RuntimeError(f"{title} failed (exit code {result}).\n" +
                                "\n".join(tail[-12:]))
 
@@ -605,31 +642,50 @@ class EnvironmentManager:
         else:
             self.report("log", "No NVIDIA driver detected: CPU-compatible setup.")
         envs = list_envs(conda)
-        preferred = sorted(envs, key=lambda p: (p.name.lower() != MANAGED_NAME,
-                                               p.name.lower(), str(p)))
+        last = last_used_prefix()
+        if last is not None and not last.is_absolute():  # CVWS_CONDA_ENV=<name>
+            last = next((e for e in envs if e.name.lower() == last.name.lower()), last)
+
+        def rank(p: Path):
+            is_last = last is not None and _same_path(p, last)
+            return (not is_last, p.name.lower() != MANAGED_NAME, p.name.lower(), str(p))
+        preferred = sorted(envs, key=rank)
+        if last is not None and not any(_same_path(p, last) for p in envs) and env_python(last).is_file():
+            preferred.insert(0, last)  # e.g. an environment outside Conda's list
         self.report("log", f"Checking {len(preferred)} existing Conda environments ...")
+        timed_out = []
+        managed_check = None
         for prefix in preferred:
+            important = (prefix.name.lower() == MANAGED_NAME or
+                         (last is not None and _same_path(prefix, last)))
             self.report("status", "Checking " + prefix.name + " ...")
-            check = probe_env(conda, prefix, needs_cuda,
-                              timeout=480 if prefix.name.lower() == MANAGED_NAME else 150,
-                              report=self.report if prefix.name.lower() == MANAGED_NAME else None)
+            # A cold first import of PyTorch on Windows (antivirus, after a
+            # reboot or driver update) can take minutes. Be patient.
+            check = probe_env(conda, prefix, needs_cuda, timeout=600 if important else 300,
+                              report=self.report if important else None)
             if check.get("ok"):
                 self.report("log", f"Reusing environment: {prefix}")
                 self._save_cache_safe(conda, prefix, check)
                 return conda, prefix, check
-            # A timeout is NOT evidence of missing packages. Never reinstall
-            # packages into an environment simply because initialization is slow.
-            if prefix.name.lower() == MANAGED_NAME and check.get('timeout'):
-                raise RuntimeError(str(check['error']))
-            # Avoid excessive logs when a machine has many other projects.
             if prefix.name.lower() == MANAGED_NAME:
-                self.report("log", "Dedicated environment requires setup: " +
-                            str(check.get("error", "missing dependencies")))
+                managed_check = check
+            if check.get('timeout'):
+                timed_out.append(prefix)
+            self.report("log", f"  {prefix.name}: not usable: " +
+                        str(check.get("error", "missing dependencies")).splitlines()[0][:220])
+        # A timeout is NOT evidence of missing packages. Never install a new
+        # environment only because an existing one was slow to import.
+        if timed_out:
+            raise RuntimeError(
+                "These environments were too slow to answer, so Studio could not test them: "
+                + ", ".join(p.name for p in timed_out) + ". Nothing was installed. "
+                "Start Studio again (the second start is usually much faster), or use "
+                "'Recheck / repair environment'.")
         # Never install into an unrelated existing environment.
         managed = next((env for env in envs if env.name.lower() == MANAGED_NAME), None)
         if managed is None:
             self.report("status", "Creating Conda environment (first run) ...")
-            self.run_checked([conda, "create", "-y", "-n", MANAGED_NAME,
+            self.run_checked([conda, "create", "-y", "-n", MANAGED_NAME, *CONDA_CHANNEL_ARGS,
                               "python=3.11", "pip", "tk"],
                              f"Creating persistent Conda environment: {MANAGED_DISPLAY_NAME} ({MANAGED_NAME})")
             envs = list_envs(conda)
@@ -637,33 +693,13 @@ class EnvironmentManager:
             if managed is None:
                 raise RuntimeError("Conda reported successful creation, but the new environment "
                                    "cannot be located.")
+            managed_check = None
         else:
-            self.report("log", f"Repairing existing {MANAGED_DISPLAY_NAME} environment only.")
-        base_cmd = [conda, "run", "--no-capture-output", "-p", str(managed),
-                    "python", "-m", "pip"]
-        self.report("status", "Installing PyTorch (first setup can be large) ...")
-        index = (f"https://download.pytorch.org/whl/{gpu_wheel}" if needs_cuda else
-                 "https://download.pytorch.org/whl/cpu")
-        if plan['legacy']:
-            torch_packages = [f'torch=={plan["torch"]}+{gpu_wheel}',
-                              f'torchvision=={plan["torchvision"]}+{gpu_wheel}']
-            # Deliberately replace the incompatible CUDA 13 wheels.
-            torch_command = base_cmd + ['install', '--force-reinstall',
-                                        *torch_packages, '--index-url', index]
-        else:
-            torch_command = base_cmd + ['install', '--upgrade', 'torch',
-                                        'torchvision', '--index-url', index]
-        self.run_checked(torch_command,
-                         f"Installing PyTorch ({gpu_wheel or 'CPU'})")
-        self.report("status", "Installing Ultralytics and GUI dependencies ...")
-        self.run_checked(base_cmd + ["install", "-r", str(APP_DIR / "requirements.txt")],
-                         "Installing application dependencies")
-        # Third-party dependencies must not silently replace the intentionally
-        # pinned Pascal-compatible torch build. Verification checks installed
-        # architecture support as well as actual GPU computation.
+            self.report("log", f"Repairing existing {MANAGED_DISPLAY_NAME} environment only. "
+                        "Packages that already work are kept.")
+        self._repair(conda, managed, managed_check, needs_cuda, plan)
         self.report("status", "Validating environment ...")
-        check = probe_env(conda, managed, needs_cuda, timeout=480,
-                          report=self.report)
+        check = probe_env(conda, managed, needs_cuda, timeout=600, report=self.report)
         if not check.get("ok"):
             raise RuntimeError("New environment failed its dependency/CUDA check: " +
                                str(check.get("error", check)))
@@ -671,4 +707,69 @@ class EnvironmentManager:
         self._save_cache_safe(conda, managed, check)
         return conda, managed, check
 
+    def _repair(self, conda: str, managed: Path, check: dict | None, needs_cuda: bool, plan: dict):
+        """Install only what is missing or broken; keep a working PyTorch.
 
+        PyTorch with CUDA is the large download (several GB). It is installed
+        only when it is missing, cannot use the GPU, or is the wrong build for
+        a Pascal GPU. pip skips every requirement that is already satisfied.
+        """
+        check = check or {}
+        missing = set(check.get('missing') or [])
+        error = str(check.get('error', ''))
+        python = str(env_python(managed))
+        env = process_environment(managed)
+        pip = [python, "-m", "pip"]
+        if 'tkinter' in missing:
+            self.run_checked([conda, "install", "-y", "-p", str(managed), *CONDA_CHANNEL_ARGS, "tk"],
+                             "Installing Tk (GUI library) only")
+        gpu_wheel = plan['wheel']
+        index = (f"https://download.pytorch.org/whl/{gpu_wheel}" if needs_cuda else
+                 "https://download.pytorch.org/whl/cpu")
+        if plan['legacy']:
+            torch_packages = [f'torch=={plan["torch"]}+{gpu_wheel}',
+                              f'torchvision=={plan["torchvision"]}+{gpu_wheel}']
+        else:
+            torch_packages = ['torch', 'torchvision']
+        torch_missing = bool(missing & {'torch', 'torchvision'}) or not check
+        torch_broken = (not torch_missing and bool(check.get('torch')) and
+                        (needs_cuda and not check.get('cuda') or 'kernels for' in error))
+        legacy_wrong = (plan['legacy'] and bool(check.get('torch')) and
+                        not str(check.get('torch', '')).startswith(f'{plan["torch"]}+{gpu_wheel}'))
+        if torch_missing:
+            self.report("status", "Installing PyTorch (first setup can be large) ...")
+            self.run_checked(pip + ['install', *torch_packages, '--index-url', index],
+                             f"Installing PyTorch ({gpu_wheel or 'CPU'})", env=env)
+        elif torch_broken or legacy_wrong:
+            self.report("status", "Replacing the PyTorch build that cannot use the GPU ...")
+            # Replace only torch/torchvision; CUDA libraries already present are reused.
+            self.run_checked(pip + ['install', '--force-reinstall', '--no-deps', *torch_packages,
+                                    '--index-url', index],
+                             f"Replacing PyTorch with the {gpu_wheel or 'CPU'} build", env=env)
+            self.run_checked(pip + ['install', *torch_packages, '--index-url', index],
+                             "Adding missing PyTorch libraries", env=env)
+        else:
+            self.report("log", "PyTorch already works in this environment: not downloaded again.")
+        self.report("status", "Installing missing Ultralytics and GUI packages ...")
+        self.run_checked(pip + ["install", "-r", str(APP_DIR / "requirements.txt")],
+                         "Installing missing application packages (existing ones are kept)",
+                         env=env)
+        if not torch_missing and not (torch_broken or legacy_wrong) and not check.get('torch'):
+            # The first check stopped at a missing package before it could test
+            # PyTorch. Test it now, and replace only the PyTorch build if needed.
+            again = probe_env(conda, managed, needs_cuda, timeout=600, report=self.report)
+            wrong = (plan['legacy'] and again.get('torch') and
+                     not str(again['torch']).startswith(f'{plan["torch"]}+{gpu_wheel}'))
+            if again.get('torch') and (not again.get('ok') or wrong):
+                self.run_checked(pip + ['install', '--force-reinstall', '--no-deps', *torch_packages,
+                                        '--index-url', index],
+                                 f"Replacing PyTorch with the {gpu_wheel or 'CPU'} build", env=env)
+                self.run_checked(pip + ['install', *torch_packages, '--index-url', index],
+                                 "Adding missing PyTorch libraries", env=env)
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))

@@ -26,6 +26,7 @@ from training_charts import ClassMetricsTable, LiveMetricsGraph, SeriesMenu
 from training_log import BestEpochTracker
 from training_results import TrainingResultsPanel
 import studio_updater
+import studio_splash
 from studio_single_instance import (another_instance_running, claim_gui_instance,
                                     release_gui_instance, activate_existing_window)
 
@@ -120,8 +121,9 @@ class Studio:
         self._style()
         self._layout()
         self.root.after(160, self._tick)
+        self.root.after_idle(self._window_shown)
         # Look for a newer version on GitHub without delaying the window.
-        self.root.after(2500, self.check_for_updates)
+        self.root.after(4000, self.check_for_updates)
         if prepared:
             self.process_ready(*prepared)
         else:
@@ -560,6 +562,14 @@ class Studio:
 
     def report(self, kind, value):
         self.messages.put((kind, value))
+
+    def _window_shown(self):
+        """Close the "Starting CV Waste Studio" splash once this window is drawn."""
+        self.root.update_idletasks()
+        seconds = studio_splash.ready()
+        if seconds is not None:
+            self.log_line("system", f"Studio opened {seconds:.1f} s after the launch. "
+                                    "Step times: logs/startup_timing.log")
 
     def jobs_running(self):
         return bool((self.train_job and self.train_job["process"].poll() is None) or (
@@ -1198,8 +1208,12 @@ def main(argv=None):
     if not allow_multiple and another_instance_running():
         activate_existing_window()
         return
-    if not args.env_prefix and handoff_to_cached_environment(allow_multiple):
-        return
+    if not args.env_prefix:
+        studio_splash.start()
+        studio_splash.status("Checking the saved Conda environment")
+        if handoff_to_cached_environment(allow_multiple):
+            studio_splash.status("Starting Studio in the Conda environment")
+            return
     try:
         prepared = None
         if args.env_prefix:
@@ -1207,10 +1221,12 @@ def main(argv=None):
                 activate_existing_window()
                 return
             env = Path(args.env_prefix).resolve()
+            studio_splash.status("Loading Studio")
             cached = cached_environment(expected_conda=args.conda_exe, expected_prefix=env)
             if cached:
                 prepared = cached
             else:
+                studio_splash.status("Testing the Conda environment (this takes a while once)")
                 details = probe_env(args.conda_exe, env, needs_cuda=False, timeout=480)
                 if not details.get("ok"):
                     parser.error("Managed environment is not usable: " + str(details.get("error", details)))
@@ -1219,7 +1235,12 @@ def main(argv=None):
                     save_cached_environment(*prepared)
                 except OSError:
                     pass
+        studio_splash.status("Building the Studio window")
         Studio(prepared, allow_multiple=allow_multiple).run()
+    except BaseException as exc:
+        if not isinstance(exc, SystemExit) or exc.code not in (None, 0):
+            studio_splash.failed(str(exc) or type(exc).__name__)
+        raise
     finally:
         release_gui_instance()
 
